@@ -349,3 +349,87 @@ def test_window_crops_and_real_row_coordinates_with_fake_ocr(desk, monkeypatch):
     assert desk.backend.send_text(TARGET, "货盘") is True
     assert [(r["t"], r["x0"], r["y0"]) for r in desk.clicked] == [("L", .1, .29)]
     assert desk.keys.count(("key", 0x0D)) == 1
+
+
+def panel42(height=1230, scale=1):
+    """Synthetic Contacts tab. Fixed-size dropdown on a resizable window, no real account data."""
+    from src.wechat.ocr.win_ocr import rows_from_lines
+    image = Mock(size=(1514 * scale, height))
+    image.getpixel.return_value = (240, 240, 240)
+    lines = [
+        (ALIAS, 95, 40, 126, 13), ("联 系 人", 76, 79, 45, 14),
+        ("小麦芽", 130, 122, 52, 16), ("微信号: " + ALIAS, 130, 152, 182, 14),
+        ("群聊", 76, 197, 31, 14), ("演示群", 130, 240, 52, 16),
+        ("包含:小麦芽(微信号: " + ALIAS + ")", 130, 269, 266, 14),
+        ("搜索网络结果", 108, 315, 90, 14), (ALIAS, 103, 354, 126, 13),
+        ("小麦芽", 136, 402, 52, 16),  # background list visible below the panel
+    ]
+    return rows_from_lines([dict(t=t, x=x*scale, y=y*scale, w=w*scale, h=h*scale)
+                            for t, x, y, w, h in lines], image)
+
+
+@pytest.mark.parametrize("height,scale", [(900, 1), (1230, 1), (1440, 1), (2160, 1), (2160, 1.5)])
+def test_contacts_dropdown_on_resized_wechat42(desk, height, scale, caplog):
+    desk.backend._chat_names[TARGET] = desk.backend._session_names[TARGET] = "小麦芽"
+    desk.chats[0]["name"] = "小麦芽"
+    desk.contacts[-1].update(alias=ALIAS, nickname="小麦芽")
+    desk.rows, desk.titles = panel42(height, scale), ["小麦芽"]
+    assert desk.backend.send_text(TARGET, "货盘") is True
+    assert desk.clicked == [desk.rows[2]]
+    assert desk.clip == [(ALIAS, True), ("货盘", True)] and ALIAS not in caplog.text
+    assert desk.keys.count(("key", 0x0D)) == 1
+
+
+def test_tall_dropdown_must_not_confuse_query_network_or_background_with_a_result():
+    rows = panel42()
+    find = send_target.exact_row
+    contact = send_target.Search(False, ALIAS)
+    assert find(rows, "小麦芽", send_target.Search(False, ALIAS, namesake=True)) is rows[2]
+    assert find(rows, ALIAS, contact) is None
+    assert find(rows, "演示群", contact) is None
+    assert find(rows, "小麦芽", send_target.Search(True)) is None
+    assert find(rows[1:], "小麦芽", contact) is None  # no anchor above high section
+    assert find(rows[:1] + rows[2:], "小麦芽", contact) is None
+    assert find(rows[:2] + rows[4:], "小麦芽", contact) is None
+    assert find(rows[:4] + rows[7:], "小麦芽", contact) is rows[2]
+    assert find(rows[:2] + rows[7:], "小麦芽", contact) is None
+    assert find(rows + [row("小麦芽", .146)], "小麦芽", contact) is None
+    assert find(rows + [row("店", .101, .13)], "小麦芽", contact) is None
+    rows[3]["t"] = "微信号：another_demo"
+    assert find(rows, "小麦芽", contact) is None
+
+
+def test_tall_dropdown_still_requires_positive_chat_title(desk, caplog):
+    desk.contacts[-1]["alias"] = ALIAS
+    desk.rows = panel42()
+    desk.rows[2]["t"] = "L"
+    desk.titles = ["其他好友"]
+    assert refusal(desk.backend.send_text(TARGET, "货盘")).startswith("WRONG_CHAT:")
+    assert desk.clicked == [desk.rows[2]] and ALIAS not in caplog.text
+    no_delivery(desk)
+
+
+def test_split_alias_must_be_complete_and_on_the_contact_detail_line(caplog):
+    rows = panel42()
+    search = send_target.Search(False, ALIAS, namesake=True)
+    rows[3].update(t="微信号：", x1=.117)
+    value = dict(rows[3], t=ALIAS, x0=.12, x1=.20)
+    assert send_target.exact_row(rows + [value], "小麦芽", search) is rows[2]
+    assert send_target.exact_row(rows + [value, dict(value, t="X", x0=.21, x1=.22)], "小麦芽", search) is None
+    assert send_target.exact_row(rows, "小麦芽", search) is None
+    assert "alias not verified" in caplog.text and ALIAS not in caplog.text
+
+
+@pytest.mark.parametrize("stage", ["read", "recheck", "select"])
+def test_search_failures_only_log_the_stage(desk, monkeypatch, caplog, stage):
+    desk.contacts[-1]["alias"] = ALIAS
+    error = RuntimeError(ALIAS)
+    if stage == "select":
+        monkeypatch.setattr(chat_chores.ChatChores, "_click_row", Mock(side_effect=error))
+    else:
+        frames = [error] if stage == "read" else [desk.rows, error]
+        monkeypatch.setattr(send_target, "search_rows", Mock(side_effect=frames))
+    result = desk.backend.send_text(TARGET, "货盘")
+    assert refusal(result).startswith("AMBIGUOUS_NAME:")
+    assert "stage=" + stage in caplog.text and ALIAS not in caplog.text + refusal(result)
+    no_delivery(desk)

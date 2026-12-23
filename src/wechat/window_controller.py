@@ -856,6 +856,7 @@ class WeChatWindowController:
             return SendRefused(send_target.AMBIGUOUS_NAME)
         if not group_name or not self._validate_hwnd(hwnd) or not self._foreground_matches(hwnd):
             return SendRefused(send_target.UNVERIFIED_TITLE)
+        stage = "prepare"
         try:
             if not self._goto_contacts_tab(hwnd) or not self._foreground_matches(hwnd):
                 return SendRefused(send_target.UNVERIFIED_TITLE)
@@ -875,12 +876,16 @@ class WeChatWindowController:
             send_combo(0x11, 0x56)
             time.sleep(self.SEARCH_POPULATE_DELAY)
             # Re-read before selection: async search can reorder results.
+            stage = "read"
             row = send_target.exact_row(send_target.search_rows(hwnd), group_name, search)
             if not row or not self._foreground_matches(hwnd):
                 return SendRefused(send_target.AMBIGUOUS_NAME)
+            stage = "recheck"
             again = send_target.exact_row(send_target.search_rows(hwnd), group_name, search)
             if not again or any(row[k] != again[k] for k in ("x0", "x1", "y0", "y1")) or not self._foreground_matches(hwnd):
+                logger.warning("WeChat search refused: result or focus changed")
                 return SendRefused(send_target.AMBIGUOUS_NAME)
+            stage = "select"
             from .chat_chores import ChatChores
             ChatChores(window_controller=self)._click_row(hwnd, again, exact=True)
             time.sleep(self.SELECT_RESULT_DELAY)
@@ -889,6 +894,7 @@ class WeChatWindowController:
             return hwnd
         except Exception:
             # No error text, search value, screenshot or contact identifier in logs.
+            logger.warning("WeChat search refused: stage=%s", stage)
             return SendRefused(send_target.AMBIGUOUS_NAME)
 
     def _verify_chat_title(self, hwnd: int, group_name: str) -> bool:

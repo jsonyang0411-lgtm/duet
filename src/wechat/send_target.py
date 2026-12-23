@@ -1,9 +1,12 @@
 """Positive identification for WeChat sends. Never use a search rank as an identity."""
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
 from dataclasses import dataclass, field
+
+logger = logging.getLogger(__name__)
 
 AMBIGUOUS_NAME = "微信搜索无法唯一确定目标，发前已拦截。请先设唯一备注或手动发"
 UNVERIFIED_TITLE = "无法核实当前微信窗口标题，发前已拦截。请先设唯一备注或手动发"
@@ -118,38 +121,69 @@ def search_rows(hwnd):
 
 
 _SECTIONS = {"联系人": False, "群聊": True}
-_END = ("聊天记录", "相关聊天记录", "公众号", "小程序", "搜一搜", "网络结果", "文件", "收藏", "功能", "服务号", "最近使用", "更多", "展开更多", "搜索更多")
+_END = ("聊天记录", "相关聊天记录", "公众号", "小程序", "搜一搜", "网络结果", "搜索网络结果", "网络查找",
+        "文件", "收藏", "功能", "服务号", "最近使用", "更多", "展开更多", "搜索更多")
+
+
+def _below_query(rows, heading, query):
+    """The search field and first heading move together with DPI, not with window height."""
+    line = heading["y1"] - heading["y0"]
+    return any(key(r["t"]) == query and 0 < r["x0"] < r["x1"] < 0.48
+               and 0 < r["y0"] < r["y1"] and r["x0"] <= heading["x1"]
+               and 0 < heading["y0"] - r["y1"] <= 4 * line for r in rows)
+
+
+def _alias_matches(rows, target, search):
+    # Same-name contacts need explicit proof. A group membership hit or network
+    # result can repeat the alias farther down, so only inspect the adjacent line.
+    detail = next((r for r in rows if r["y0"] >= target["y1"]), None)
+    if not detail or detail["y0"] - target["y1"] > min(0.025, 2 * (target["y1"] - target["y0"])):
+        return not search.namesake
+    # WinRT can split the grey label and highlighted value. Never accept a
+    # matching prefix with extra characters on the same line.
+    parts = [r for r in rows if r["y0"] < detail["y1"] and r["y1"] > detail["y0"]]
+    parts.sort(key=lambda r: r["x0"])
+    label = "".join(key(r["t"]) for r in parts)
+    if not search.namesake and not label.startswith("微信号"):
+        return True
+    return bool(search.alias and re.fullmatch(r"微信号[：:]" + re.escape(search.alias), label))
 
 
 def exact_row(rows, name, search):
     """A whole display line under the correct heading, unique and not part of a split OCR line."""
-    section = None
+    heading = None
+    query = key(search.alias or name)
+    saw_heading = False
     candidates = []
     rows = sorted(rows, key=lambda row: row["y0"])
     for row in rows:
         text = key(row["t"])
         if not (0 < row["x0"] < row["x1"] < 0.48 and 0 < row["y0"] < row["y1"] < 1):
             continue
-        if text in _SECTIONS and row["y0"] >= 0.08:
-            section = _SECTIONS[text]
+        if text in _SECTIONS:
+            # WeChat 4.2 at 1230px: heading at 79px, first name at 122px. In the
+            # search-box band require the exact query above, never use the echo as a label.
+            heading = None
+            if (search.group is None or _SECTIONS[text] == search.group) and (
+                    (row["y0"] >= 0.08 and text != query) or _below_query(rows, row, query)):
+                heading = row
+                saw_heading = True
             continue
         if text.startswith(_END):
-            section = None
+            heading = None
             continue
-        if section is None or (search.group is not None and section != search.group):
-            continue
-        if text != key(name) or row["y0"] < 0.10:
+        if heading is None or row["y0"] <= heading["y1"] or text != key(name):
             continue
         if any(r is not row and min(r["y1"], row["y1"]) > max(r["y0"], row["y0"]) for r in rows):
+            logger.warning("WeChat search refused: split or overlapping result")
             return None
         candidates.append(row)
     if len(candidates) != 1:
+        logger.warning("WeChat search refused: rows=%d valid_section=%s matches=%d",
+                       len(rows), saw_heading, len(candidates))
         return None
     target = candidates[0]
-    if search.namesake:
-        # Even a single visible result may hide another same-name contact.
-        below = [r for r in rows if r["y0"] >= target["y1"]]
-        if (not search.alias or not below or below[0]["y0"] - target["y1"] > 0.025
-                or not re.fullmatch(r"微信号[：:]" + re.escape(search.alias), key(below[0]["t"]))):
-            return None
+    if (search.alias or search.namesake) and not _alias_matches(rows, target, search):
+        logger.warning("WeChat search refused: alias not verified")
+        return None
     return target
