@@ -262,6 +262,7 @@ class Session:
                 if handled.note:
                     self.history.append({"role": "user", "content": [_text(NOTE + handled.note)]})
                 return clean_terminal(handled.text)
+        pending = "【待店主执行，尚未发出】" if self.ctx.by == "operator" else ""
         mark = len(self.history)
         blocks = [_text(text)] + [{"type": "image", "path": str(p)} for p in images]
         blocks.append(_text(f"{NOTE}现在是 {time.strftime('%H:%M')}"))
@@ -273,7 +274,7 @@ class Session:
             self._settle(mark, e)
             card = self._card()
             if card:                 # what the turn filed before it failed is on the books: the operator is shown it
-                self.history.append({"role": "user", "content": [_text(NOTE + "这一轮没有做完，但已经列进确认卡的这些是有效的（运营会用这些编号回"
+                self.history.append({"role": "user", "content": [_text(NOTE + pending + "这一轮没有做完，但已经列进确认卡的这些是有效的（运营会用这些编号回"
                                                                         "「执行 编号」）：\n" + fence_card(card))]})
                 self.say("（这一轮没有做完，但已经列进确认卡的这些还在，可以照样回「执行 编号」或「取消 编号」：）\n" + f"{CARD_MARK}\n{card}")
             raise
@@ -281,7 +282,7 @@ class Session:
             self._discard_screenshots()
         card = self._card()
         if card:
-            self.history.append({"role": "user", "content": [_text(NOTE + "确认卡（运营会用这些编号回「执行 编号」）：\n"
+            self.history.append({"role": "user", "content": [_text(NOTE + pending + "确认卡（运营会用这些编号回「执行 编号」）：\n"
                                                                     + fence_card(card))]})
             marked = card if CLEAN_HEADER.match(card) else f"{CARD_MARK}\n{card}"
             answer = f"{answer}\n\n{marked}"      # (the card CODE listed, behind the same marker line the delivered cards have)

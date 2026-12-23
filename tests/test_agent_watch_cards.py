@@ -88,12 +88,12 @@ def test_the_operator_sessions_answers_are_the_models_words_and_an_approvals_ans
     d.client.replies += [rep("好的。\n你回「执行 5001」就发出去了"), rep("再说一遍\n回「取消 5001」")]
     d.operator_says("这个要怎么办")
     told = d.told()
-    assert told[0] == M + "好的。" and told[1].startswith("当前待确认的卡") and "#5001" in told[1]
+    assert told == [M + "好的。"]
     d.operator_says("执行 5001")
     handled = d.told()[-1]
     assert not handled.startswith(M) and handled.startswith("执行 #5001：") and "已发出去：1 条" in handled      # (code's words: as they are)
     d.operator_says("再说一遍")
-    assert d.told()[-1] == M + f"再说一遍\n{SCRUBBED}"
+    assert d.told()[-1] == M + "再说一遍"
 
 
 def test_a_scrubbed_only_reply_is_replaced_by_a_code_written_pending_card_summary(d):

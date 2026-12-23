@@ -84,6 +84,50 @@ def attachment_unit(settings, files, allow_handcards):
     return "send.clean_handcard" if "handcard" in kinds else "send.standard_qa"
 
 
+_LEAD = r"(?:请|麻烦)?(?:你)?(?:帮我)?(?:直接|再)?"
+_REPLY = re.compile(_LEAD + r"(?:回(?:复)?(?:一下)?(?:给)?|发给)(.{1,60}?)(?:说|[：:，,])(.+)")
+_TO = re.compile(_LEAD + r"(?:给|在|去)(.{1,60}?)(?:里)?(?:回复?|发消息|发一句|说)(?:一下)?[：:，,]?(.+)")
+_FOLLOW = re.compile(_LEAD + r"(?:回复?(?:他|她)?(?:说)?|(?:然后)?补充一下)(.+)")
+
+
+def operator_target(relay, request, items, previous=None):
+    """Resolve the owner's words independently of the model. Never use the proposal alone as authority."""
+    if not request or len(items) != 1 or items[0]["kind"] != "send":
+        return None
+    if re.search(r"[\n?？]|别[发回]|不(?:要|用)[发回]|先不|等我|草稿|先拟|拟一|能否|是否|还是|或者|分别|同时|定时|"
+                 r"发之前|先问我|待确认|先确认|能不能|怎么|说了什么|说了啥|(?:吗|没|没有|呢|如何|什么)[。！!]*$", request):
+        return None
+    payload = items[0]["payload"]
+    ref, kind, name = payload.get("ref"), payload.get("chat_kind"), payload.get("name")
+    match = _REPLY.fullmatch(request) or _TO.fullmatch(request)
+    follow = _FOLLOW.fullmatch(request)
+    if match and match[1] not in ("他", "她", "群里", "稍等", "稍等一下"):
+        label = match[1].strip(" 「」“”")
+        expected = "group" if label.endswith("群") else "private" if label.endswith("私聊") else ""
+        query = label.removesuffix("群").removesuffix("私聊").strip(" 「」“”")
+        if (not query or query in ("他", "她", "这个", "那个", "对方", "他们", "她们")
+                or (expected and expected != kind) or not match[2].strip()):
+            return None
+    elif previous and previous[:3] == (ref, kind, name) and follow:
+        # One immediately adjacent continuation of a verified owner-directed delivery.
+        body = follow[1].lstrip(" ：:，,")
+        if not body or not any(body in text for text in payload.get("messages", [])):
+            return None
+        query = previous[3]
+        expected = kind
+    else:
+        return None
+    if not name or query.casefold() not in name.casefold():
+        return None
+    found = relay.chats(query, 20)
+    if len(found) >= 20:
+        return None
+    matches = [r for r in found if not expected or r.get("kind") == expected]
+    if len(matches) != 1 or (matches[0].get("ref"), matches[0].get("kind"), matches[0].get("name")) != (ref, kind, name):
+        return None
+    return ref, kind, name, query
+
+
 def unit(settings, item, by, ref, evidence, *, allow_handcards=True):
     """A daily grant uses the model's decision, never the legacy trust ladder's wording tests."""
     p = item.get("payload") or {}
@@ -104,7 +148,7 @@ def unit(settings, item, by, ref, evidence, *, allow_handcards=True):
         if not files and p.get("verified_waybill") is True and (ref, p["chat_kind"], words) == evidence:
             return "send.waybill"
         return ""
-    if by != "look" or "verified_waybill" in p or _unverified_number(words):
+    if by not in ("look", "operator") or "verified_waybill" in p or _unverified_number(words):
         return ""
     if not files:
         return "send.routine_ack"
@@ -131,6 +175,8 @@ class DailyApproval:
         self.ref = (context.look or {}).get("ref") if by == "look" else (context.parcel or ("",))[0]
         self.evidence = context.parcel
         self.chat_kind = (context.look or {}).get("kind") if by == "look" else None
+        if by == "operator" and context.owner_target:
+            self.ref, self.chat_kind = context.owner_target[:2]
         self.identities = {(i["id"], i["bundle"], i["digest"]) for i in items
                            if i["state"] == "proposed" and i["kind"] in ("send", "wechat.name_group")}
 
@@ -139,7 +185,7 @@ class DailyApproval:
         w = self.watcher
         if (not self.token or self.token != w._daily or w.stopping or watch_instance.grant()
                 or w._save_misses or w.state["recovery"] or not w.admin_ref or not w._own_mail
-                or not w.trust or self.decisions or self.by not in ("ships", "look")
+                or not w.trust or self.decisions or self.by not in ("ships", "look", "operator")
                 or (item["id"], item["bundle"], item["digest"]) not in self.identities):
             return ""
         eff = a.effective(w.settings, w.state)
@@ -148,7 +194,7 @@ class DailyApproval:
         pol = a.policy_of(w.settings, daily=True)
         if ("send" not in pol["allowed_kinds"] or pol["max_items"] < 1
                 or (self.by == "ships" and not pol["allow_ships_auto"])
-                or (self.by == "look" and item["payload"].get("chat_kind") != self.chat_kind)):
+                or (self.by in ("look", "operator") and item["payload"].get("chat_kind") != self.chat_kind)):
             return ""
         if item["kind"] == "wechat.name_group":
             p = item["payload"]

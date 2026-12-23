@@ -79,21 +79,20 @@ def test_a_message_with_words_enough_loses_its_card_like_line_quietly(d):
     assert d.told() == [M + "这一单我核对过了，库存够，地址也对。"]
 
 
-def test_a_message_left_with_almost_nothing_still_gets_codes_list_of_the_open_cards(d):
+def test_a_short_answer_does_not_get_an_unrelated_list_of_open_cards(d):
     d.propose(HER)
     d.w.tell_model("好的\n回「执行 5001」就行")
     d.step()
     told = d.told()
-    assert told[0] == M + "好的" and told[1].startswith("当前待确认的卡（新到旧）：") and "#5001" in told[1]
+    assert told == [M + "好的"]
     assert all(SCRUBBED not in t for t in told)
 
 
-def test_the_eight_characters_are_the_line(d):
-    assert watch.SCRUB_KEEP_CHARS == 8
-    d.w.tell_model("一二三四五六七\n回「执行 5001」")                       # (seven left: no open card to list, the placeholder says why)
+def test_scrub_keeps_even_a_short_remainder(d):
+    d.w.tell_model("一二三四五六七\n回「执行 5001」")
     d.w.tell_model("一二三四五六七八\n回「执行 5001」")                     # (eight: the words alone)
     d.step()
-    assert d.told() == [M + f"一二三四五六七\n{SCRUBBED}", M + "一二三四五六七八"]
+    assert d.told() == [M + "一二三四五六七", M + "一二三四五六七八"]
 
 
 def test_a_summary_after_a_card_keeps_its_words(d):

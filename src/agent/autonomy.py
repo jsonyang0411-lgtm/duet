@@ -564,11 +564,25 @@ def bundle_label(items: List[dict], fallback: str) -> str:
     return fallback or "这一单"
 
 
+def brief_text(text: str, limit: int = 110) -> str:
+    if len(text) <= limit:
+        return text
+    cut = limit - 1
+    # Back up over an entire SKU, even if it starts just before the boundary.
+    token = re.search(r"[A-Za-z0-9_-]+$", text[:cut])
+    if token and re.match(r"[A-Za-z0-9_-]", text[cut]):
+        cut = token.start()
+    ends = list(re.finditer(r"[\s。！？、，,；;）)]", text[:cut]))
+    if ends and ends[-1].end() >= cut // 2:
+        cut = ends[-1].end()
+    return text[:cut].rstrip() + "…"
+
+
 def ledger_add(state: dict, now: float, line: str) -> None:
     """A success nobody is told at once (``compact``): kept for the next digest."""
     own = state.setdefault("autonomy", {})
     ledger = own.setdefault("ledger", [])
-    ledger.append({"at": float(now), "text": str(line)[:300]})
+    ledger.append({"at": float(now), "text": brief_text(str(line), 300)})
     del ledger[:-LEDGER_MAX]
     if len(ledger) == 1 or not own.get("digest_at"):
         own["digest_at"] = float(now)                      # (the first entry since the last digest starts the clock of the next)
@@ -601,9 +615,7 @@ def digest_take(state: dict, now: float) -> str:
             text = text[len(DONE_MARK):]
         else:
             text = text.replace("助手说：", "", 1)
-            if len(text) > 58:
-                text = text[:40] + "…" + text[-16:]
-            text = "进展 · " + text
+            text = "进展 · " + brief_text(text)
         lines.append(f"· {stamp(e.get('at') or now)} " + text)
     if len(ledger) > DIGEST_LINES:
         lines.insert(1, f"（最早的 {len(ledger) - DIGEST_LINES} 件没列）")

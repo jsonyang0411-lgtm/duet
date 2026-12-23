@@ -8,12 +8,8 @@ own, or point him at an older card (「回「执行 5001」」), so what reaches
 * every message that carries model-written words (a run's summary, a ``notify_operator`` text, the operator session's answers)
   goes through ``scrub`` first. Legacy styles also use ``MODEL_MARK``.
 
-``scrub`` is deliberately blunt: after NFKC and with spaces and punctuation taken out, a LINE that names 「确认卡」, or has
-「执行 / 執行 / 取消 / 已处理」 with three or more digits RIGHT AFTER it (nothing between but a short word that leads a card
-number: 「卡 / 编号 / 号 / 第」), or a ``#`` and four digits, is not shown: it is replaced by ``SCRUBBED``.  (P8.6: the digits
-used to count anywhere later in the line, which took 「没有执行成功回执。… code 1210」 for an instruction.)  Two or three
-neighbouring lines are looked at together too: the same test on the lines joined, so it is met only when one line ENDS with
-the verb (and its lead word) and the next line that is not empty STARTS with the digits (or the verb itself is cut in two).
+Scrub structured headers, footers and approval directives, including attempts to split them
+across adjacent lines. Preserve status explanations mentioning the pending card.
 A creator's chat name goes into text for the operator only through ``shown_name`` / ``framed``.
 """
 
@@ -31,7 +27,7 @@ SCRUBBED = "（这里有一行像确认卡或批准指令的话，已去掉）"
 NAME_MAX = 20
 
 _QUOTES = dict.fromkeys(map(ord, "「」『』\"'“”‘’＂＇`´"))
-_CARDISH = re.compile(r"确认卡|確認卡")
+_CARDISH = re.compile(r"(?:确认卡|確認卡)(?:$|\d|编号|編號|程序列出)")
 _LEAD = r"(?:第|卡|编号|編號|号|號){0,2}"                # 「执行第5001号」「执行卡号 5001」「取消编号5002」: still the number of a card
 _APPROVAL = re.compile(r"(?:执行|執行|取消|已处理|已處理)" + _LEAD + r"[0-9]{3,}")
 _HASH = re.compile(r"📌[\ufe0e\ufe0f]*#|#\D{0,2}[0-9]{4}")
@@ -48,8 +44,20 @@ def _keys(line: str):
     return "".join(c for c in kept if unicodedata.category(c)[0] != "P"), "".join(kept)
 
 
-def _bad(bare: str, hashed: str) -> bool:
-    return bool(_CARDISH.search(bare) or _APPROVAL.search(bare) or _HASH.search(hashed))
+_FOOTER = re.compile(r"^(?:请|請|你|直接)?回(?:复|覆)?(?:执行|執行|取消)(?:全办|全部|不做|确认|即可|就|[|｜])")
+_STATUS = re.compile(r"还?没(?:有)?(?:发|回|执行)|未(?:发|回|执行|批准)|(?:还在)?等(?:待)?(?:您|你|店主)|待(?:您|你|店主|确认|审批|执行)")
+
+
+def _bad(bare: str, hashed: str, *, joined=False) -> bool:
+    if (_APPROVAL.search(bare) or _FOOTER.search(bare) or "📌" in hashed and "#" in hashed
+            or re.match(r"(?:确认卡|確認卡)(?:$|\d)", bare)
+            or re.fullmatch(r"(?:执行|執行|取消)\d+", bare)):
+        return True
+    if not _HASH.search(hashed):
+        return bool(_CARDISH.search(bare))
+    # A status can reference one pending id. Never excuse a numbered command or a second pointer.
+    return (not _STATUS.search(bare) or (not joined and hashed.count("#") > 1)
+            or bool(re.search(r"(?:请|請|直接|马上|快)回(?:复)?(?:执行|取消)|全办|全部执行|不做|看明细", bare)))
 
 
 def scrub(text) -> str:
@@ -59,11 +67,13 @@ def scrub(text) -> str:
     flagged = [_bad(*k) for k in keys]
     for size in (2, 3):                                       # (「执行」 on one line, its number two lines on, a blank line between)
         for i in range(len(lines) - size + 1):
-            if not any(flagged[i:i + size]) and _bad("".join(k[0] for k in keys[i:i + size]), "".join(k[1] for k in keys[i:i + size])):
+            chunk = keys[i:i + size]
+            bare = "".join(k[0] for k in chunk)
+            if not any(flagged[i:i + size]) and _bad(bare, "".join(k[1] for k in chunk), joined=True):
                 flagged[i:i + size] = [True] * size
     out: List[str] = []
-    for line, bad in zip(lines, flagged):
-        if not bad:
+    for line, bad, (bare, _) in zip(lines, flagged, keys):
+        if not bad and not re.fullmatch(r"(?:请|請|你|直接)?(?:回复?)?(?:执行|執行|取消)", bare):
             out.append(line)
         elif not out or out[-1] != SCRUBBED:
             out.append(SCRUBBED)

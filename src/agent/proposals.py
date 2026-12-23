@@ -427,7 +427,7 @@ class Proposals:
                 revised = (self._revised_sends(payload.get("ref"), bundle, now)
                            if kind == "send" and getattr(ctx, "by", "") == "operator" and not payload.get("deliver_at") else [])
                 if isinstance(action, dict) and action.get("action") in ("dy.channel_goods", "dy.designated_commission"):
-                    req.replace_platform(self, bundle, action, evidence)
+                    req.replace_platform(self, bundle, action, evidence, operator=getattr(ctx, "by", "") == "operator")
                 inserted = self._db.execute(
                     "INSERT INTO items (bundle, n, kind, title, lines, payload, run, images, digest, targets, state,"
                     " previewed_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?)",

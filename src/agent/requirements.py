@@ -44,7 +44,8 @@ def friend_notice(line):
 
 def attached(line):
     return ("quote" in line or any(line.get(k) for k in (
-        "quoted_server_id", "quoted_content", "card", "quoted_kind", "record", "has_image", "files", "file", "file_name", "url", "link", "image")))
+        "quoted_server_id", "quoted_content", "quoted_preview", "quoted_image_id", "quoted_card",
+        "card", "quoted_kind", "record", "has_image", "files", "file", "file_name", "url", "link", "image")))
 
 
 def fingerprint(value):
@@ -113,6 +114,34 @@ def subject_keys(payload, lines):
         yield prefix.strip("【】").removesuffix("专属").casefold()
 
 
+_QUERY = re.compile(r"(?:说了什么|说的什么|说了啥|什么意思|怎么样了|怎么了|什么情况|进度如何|到哪了|"
+                    r"(?:发|回复?|寄|处理|执行|办)(?:出去|过|完)?了?(?:吗|没|没有)|在吗)[呀呢啊嘛]?[?？。!！]*$")
+_CHANGE = re.compile(r"换|改|调价|变更|取消|撤|停|不要|别|不发|不寄|先等|等等|加[一上]|减|删|追加|补|"
+                     r"前缀|颜色|地址|先不|缓一缓|作废|按.+办|请发|快发|发给|确认执行|延后|暂缓|推迟|退货|拒绝|重[新做发出开]")
+_HALT = re.compile(r"(?:请|你)?(?:先别|暂停|别发|不要发|别办|先不[发办做]|停办|停一下|不用发|别寄|不要寄|取消|作废)"
+                   r"(?:发|寄|办|执行|处理|做)?(?:了|吧)?[！!。]*")
+
+
+def status_query(line):
+    if line.get("kind") != "text" or attached(line):
+        return False
+    words = "".join(str(line.get("text") or "").split())
+    return bool(_QUERY.search(words) and not _CHANGE.search(words) and not re.search(r"[。！？?!；;].", words.rstrip("？！?!。！")))
+
+
+def pending_reply(book, line):
+    """Use a numbered send's actual state for a direct delivery question, never an older look's summary."""
+    if not book or not status_query(line):
+        return ""
+    match = re.fullmatch(r"(?:卡号?)?#?(\d{1,8})(?:发|回复?)(?:出去|过)?了?(?:吗|没|没有)[?？。!！]*",
+                         "".join(line["text"].split()))
+    if match:
+        sends = [i for i in book._items(int(match[1])) if i["kind"] == "send"]
+        if sends and all(i["state"] == "proposed" for i in sends):
+            return f"#{match[1]} 的回复尚未发出，还在等你确认。"
+    return ""
+
+
 def observe_owner(db, line):
     # Retain only affected item ids and a classified summary. Automatic claims still check the entire generation.
     parts = line.get("batch") or [line]
@@ -121,18 +150,26 @@ def observe_owner(db, line):
         observe(db, "owner")
         affected = set()
         rows = db.execute("SELECT id,bundle,payload,lines FROM items WHERE state IN ('proposed','approved','executing')").fetchall()
+        summary = "状态查询"
         for part in parts:
+            if status_query(part):
+                continue
             words = (str(part.get("text") or "") + " " + str(part.get("quote") or "")).casefold()
             numbered = {int(x) for x in re.findall(r"(?:#|卡号?\s*)(\d{1,8})(?!\d)", words)}
+            numbered.update(int(x) for x in re.findall(r"(?:^|[\s、和])([1-9]\d{3,7})(?=\s|[、和先别改换停取消]|$)", words))
             matched = set()
             for iid, bundle, raw, lines in rows:
                 if bundle in numbered or any(k and k in words for k in subject_keys(json.loads(raw), json.loads(lines))):
                     matched.add(iid)
+            if not numbered and not matched and _HALT.fullmatch(words.strip()):
+                matched.update(i[0] for i in rows)
             # Unscoped physical fulfilment changes remain binding if no creator can be identified.
             if not numbered and not matched and (attached(part) or re.search(r"改地址|换成|先别|暂停|取消|不要寄", words)):
                 matched.update(i[0] for i in rows if json.loads(i[2]).get("action") == "jst.sample_order")
+            if matched or not affected:
+                summary = topic(part)
             affected.update(matched)
-        db.execute("INSERT INTO owner_scope VALUES(?,?,?)", (version(db, "owner"), json.dumps(sorted(affected)), topic(parts[-1])))
+        db.execute("INSERT INTO owner_scope VALUES(?,?,?)", (version(db, "owner"), json.dumps(sorted(affected)), summary))
         if all(p.get("kind") == "text" and not p.get("has_image") and not p.get("files")
                and _WORDING.fullmatch(str(p.get("text", "")).strip()) for p in parts):
             db.execute("INSERT INTO wording_only VALUES(?)", (version(db, "owner"),))
@@ -213,12 +250,18 @@ def prefix_check(book, evidence, action):
     return not requested or requested == {action.get("title_prefix")}
 
 
-def replace_platform(book, bundle, action, evidence):
-    """Invalidate earlier pending items only on the same creator and a changed shared chat."""
-    for row in book._q("SELECT i.id,i.payload,x.evidence FROM items i JOIN item_inputs x ON x.item=i.id "
+def replace_platform(book, bundle, action, evidence, *, operator=False):
+    """One row per product. A revised preview replaces only its corresponding pending action."""
+    for row in book._q("SELECT i.id,i.payload,x.evidence,i.bundle FROM items i JOIN item_inputs x ON x.item=i.id "
                        "WHERE i.bundle<>? AND i.kind='platform' AND i.state='proposed'", bundle):
         old = json.loads(row[1]).get("action") or {}
         if old.get("action") not in ("dy.channel_goods", "dy.designated_commission") or old.get("creator_platform_id") != action.get("creator_platform_id"):
+            continue
+        if operator:
+            if (row[3] < bundle and action.get("creator_platform_id") and action.get("item_id")
+                    and old.get("item_id") == action["item_id"]
+                    and old["action"] == action["action"]):
+                book._set(row[0], "state='proposed'", state="stale", result=f"已被 #{bundle} 替代")
             continue
         for source, (_, before) in json.loads(row[2]).items():
             if source not in evidence or not before or source.startswith("site:") or source == "owner":
