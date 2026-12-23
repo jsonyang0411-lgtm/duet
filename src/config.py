@@ -277,7 +277,7 @@ class BotConfig:
     # One thread sends every message (WCDB backend): a typing pause or the wait for
     # the user to pause (SEND_QUIET) no longer holds a worker thread.
     send_queue: str = "off"
-    # Legacy config only. Every Windows WCDB send now requires positive title verification, even with "off".
+    # Legacy setting retained for compatibility. Windows keyboard sends no longer use title OCR.
     send_verify_chat: str = "on"
     # "on" (WCDB backend, src/wechat/send_confirm.py): a text the window typed is awaited until the poll reads it back
     # from its chat; one that never shows is sent again in the admin's own chat (ADMIN_WXID), told to the admin otherwise.

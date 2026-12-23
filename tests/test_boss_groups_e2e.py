@@ -10,7 +10,7 @@ own-message hook ``on_own_message``, ``boss_groups.attach(backend, stored=the me
 ``prm.start()``; then the backend's start: its chats resolved, what they show primed as seen).  The scan PRM's sender
 thread runs once a minute is called directly, and so is the sender thread's round (``tick``); the Mac takes the prm jobs
 and finishes them through the relay as the worker does.  WeChat's window is a fake: the search opens the chat of the
-name typed (SEND_VERIFY_CHAT reads its title, a group's with its member count), and what is sent there shows up as this
+group name or private alias typed, and what is sent there shows up as this
 account's line in the database, as WeChat writes it.
 
 Every name and id is made up: the boss is 老板测试, the creator 小美.
@@ -61,7 +61,7 @@ GROUPS = pytest.mark.parametrize("groups", [("*",), (NOTICE_NAME,)], ids=["WECHA
 
 class Window:
     """WeChat's window as the backend drives it (window_controller ``send_to_chat``): the search for a name opens the
-    chat of that name, SEND_VERIFY_CHAT's ``check`` reads its title (``title``: a group's shows its member count), the
+    chat of that name or the contact's private alias. The
     text goes out and WeChat shows it as this account's line in that chat.  ``typed``: (name searched, text)."""
 
     def __init__(self, db, clock):
@@ -79,16 +79,14 @@ class Window:
         if refused is not None:
             return refused
         self.typed.append((name, text))
-        chat = self._chat(name)
+        if check.search.group:
+            chat = self._chat(name)
+        else:
+            assert check.search.alias == "demo_creator"
+            chat = HER
         if chat is not None:
             self.db.line(chat, ME_SENDER, text, self.clock.now)
         return True
-
-    def title(self, hwnd):
-        chat = self._chat(self.opened)
-        if chat is not None and chat.endswith("@chatroom"):
-            return f"{self.opened} ({len(self.db.members.get(chat, []))})"
-        return self.opened
 
     def find_hwnd(self, *args, **kwargs):
         return None
@@ -156,7 +154,7 @@ class Run:
                                              store=world.messages, config=config)
         backend._client = world.db
         backend._window = world.window
-        backend._title_reader = world.window.title             # (SEND_VERIFY_CHAT reads the open chat's title)
+        world.db.get_contacts = lambda: [{"username": HER, "alias": "demo_creator"}]
         # Bot._start_claude_relay
         self.relay = ClaudeRelay(config, store=world.relay_store, clock=world.clock, files_dir=world.tmp / "relay",
                                  send=backend.send_text, send_file=backend.send_file,

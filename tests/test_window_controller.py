@@ -20,7 +20,7 @@ class WeChatWindowControllerTests(unittest.TestCase):
             stub.start()
             self.addCleanup(stub.stop)
 
-    def test_navigation_never_accepts_first_result_without_a_match(self):
+    def test_navigation_uses_the_original_key_sequence_without_ocr(self):
         controller = WeChatWindowController()
 
         with (
@@ -37,9 +37,8 @@ class WeChatWindowControllerTests(unittest.TestCase):
                 return_value="FG_HWND=12345 title='微信' class='Qt51514QWindowIcon' proc=wechat.exe",
             ),
         ):
-            with patch("src.wechat.window_controller.send_target.search_rows", return_value=[]):
-                self.assertFalse(controller.navigate_to_chat(12345, "target group"))
-            press_key.assert_not_called()
+            self.assertEqual(controller.navigate_to_chat(12345, "target group"), 12345)
+            press_key.assert_called_once_with(0x0D)
 
             # Verify Ctrl+F and Ctrl+V combos
             combo_keys = [

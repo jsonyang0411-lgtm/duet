@@ -321,7 +321,7 @@ class WeChatWindowController:
     SEARCH_FOCUS_DELAY: float = 0.15       # after Ctrl+F
     PASTE_DELAY: float = 0.05              # after Ctrl+A / after set clipboard
     SEARCH_POPULATE_DELAY: float = 0.3     # after paste into search
-    SELECT_RESULT_DELAY: float = 0.15      # after selecting the verified result
+    SELECT_RESULT_DELAY: float = 0.15      # after Enter on search result
     CLIPBOARD_DELAY: float = 0.03          # after set clipboard (pre-paste)
     ENTER_SEND_DELAY: float = 0.1          # after Enter to send
     PASTE_SEND_DELAY: float = 0.15         # after Ctrl+V paste in send
@@ -850,97 +850,60 @@ class WeChatWindowController:
         return False
 
     def navigate_to_chat(self, hwnd: int, group_name: str, search=None):
-        """Open a candidate by unique query or exact row. Never send until the title guard passes."""
-        search = search or send_target.Search()
-        if search.blocked:
+        """Contacts → Ctrl+F → replace the query → Enter. Never paste a private nickname."""
+        if search is not None and search.blocked:
             return SendRefused(send_target.AMBIGUOUS_NAME)
-        if not group_name or not self._validate_hwnd(hwnd) or not self._foreground_matches(hwnd):
-            return SendRefused(send_target.UNVERIFIED_TITLE)
+        alias = search.alias if search is not None else ""
+
+        def active():
+            return self._validate_hwnd(hwnd) and self._foreground_matches(hwnd)
+
         stage = "prepare"
         try:
-            if not self._goto_contacts_tab(hwnd) or not self._foreground_matches(hwnd):
+            if not group_name or not active() or not self._goto_contacts_tab(hwnd) or not active():
                 return SendRefused(send_target.UNVERIFIED_TITLE)
             send_combo(0x11, 0x46)
             time.sleep(self.SEARCH_FOCUS_DELAY)
-            if not self._validate_hwnd(hwnd) or not self._foreground_matches(hwnd):
+            if not active():
                 return SendRefused(send_target.UNVERIFIED_TITLE)
             send_combo(0x11, 0x41)
             time.sleep(self.PASTE_DELAY)
-            stage = "search_focus"
-            field = send_target.focused_search(hwnd) if search.direct else None
-            if search.alias and not self._session:
-                self._set_clipboard(search.alias, private=True)
+            stage = "paste"
+            if alias and not self._session:
+                self._set_clipboard(alias, private=True)
             else:
-                self._clipboard_text(search.alias or group_name, hwnd)
+                self._clipboard_text(alias or group_name, hwnd)
             time.sleep(self.CLIPBOARD_DELAY)
-            if not self._foreground_matches(hwnd):
+            if not active():
                 return SendRefused(send_target.UNVERIFIED_TITLE)
             send_combo(0x11, 0x56)
-            # The direct path has no time spent doing dropdown OCR. Allow the
-            # Contacts list to populate before using its focused selection.
-            time.sleep(2 * self.SEARCH_POPULATE_DELAY if field else self.SEARCH_POPULATE_DELAY)
-            if field is not None:
-                current = send_target.focused_search(hwnd)
-                if (not current or current[0] != field[0] or current[1] == field[1]
-                        or not self._validate_hwnd(hwnd) or not self._foreground_matches(hwnd)):
-                    logger.warning("WeChat search refused: field unchanged or lost focus")
-                    return SendRefused(send_target.UNVERIFIED_TITLE)
-                # This Enter opens a candidate from the focused Contacts search.
-                # The only Enter that sends content is guarded in send_message.
-                press_key(0x0D)
-                stage = "search_close"
-                for _ in range(4):
-                    time.sleep(self.SELECT_RESULT_DELAY)
-                    if not self._validate_hwnd(hwnd) or not self._foreground_matches(hwnd):
-                        return SendRefused(send_target.UNVERIFIED_TITLE)
-                    if send_target.focused_search(hwnd) is None:
-                        break
-                else:
-                    logger.warning("WeChat search refused: search did not close safely")
-                    return SendRefused(send_target.UNVERIFIED_TITLE)
-            else:
-                # Re-read before selection: async search can reorder results.
-                stage = "read"
-                row = send_target.exact_row(send_target.search_rows(hwnd), group_name, search)
-                if not row or not self._foreground_matches(hwnd):
-                    return SendRefused(send_target.AMBIGUOUS_NAME)
-                stage = "recheck"
-                again = send_target.exact_row(send_target.search_rows(hwnd), group_name, search)
-                if not again or any(row[k] != again[k] for k in ("x0", "x1", "y0", "y1")) or not self._foreground_matches(hwnd):
-                    logger.warning("WeChat search refused: result or focus changed")
-                    return SendRefused(send_target.AMBIGUOUS_NAME)
-                stage = "select"
-                from .chat_chores import ChatChores
-                ChatChores(window_controller=self)._click_row(hwnd, again, exact=True)
-                time.sleep(self.SELECT_RESULT_DELAY)
-            if not self._validate_hwnd(hwnd) or not self._foreground_matches(hwnd):
+            time.sleep(self.SEARCH_POPULATE_DELAY)
+            if not active():
+                return SendRefused(send_target.UNVERIFIED_TITLE)
+            stage = "open"
+            press_key(0x0D)
+            time.sleep(self.SELECT_RESULT_DELAY)
+            if not active():
                 return SendRefused(send_target.UNVERIFIED_TITLE)
             return hwnd
         except Exception:
-            # No error text, search value, screenshot or contact identifier in logs.
             logger.warning("WeChat search refused: stage=%s", stage)
             return SendRefused(send_target.AMBIGUOUS_NAME)
 
     def _verify_chat_title(self, hwnd: int, group_name: str) -> bool:
-        """Only an exact title. Arbitrary UIA descendants include the search box and contact list."""
+        """Only detached windows expose a native chat title."""
         try:
             title = win32gui.GetWindowText(hwnd) or ""
-            if title and title not in MAIN_WINDOW_TITLES:
-                return title_names_chat(title, group_name)
-            return title_names_chat(send_target.read_title(hwnd), group_name)
+            return bool(title and title not in MAIN_WINDOW_TITLES and title_names_chat(title, group_name))
         except Exception:
             return False
 
     def _guard(self, hwnd, name, check):
         try:
             if self._validate_hwnd(hwnd) and self._foreground_matches(hwnd):
-                if check is None:
-                    if not self._verify_chat_title(hwnd, name):
-                        return SendRefused(send_target.UNVERIFIED_TITLE)
-                    title = send_target.read_title(hwnd, hwnd in self._chat_windows)
-                    if not title_names_chat(title, name):
-                        return SendRefused(send_target.UNVERIFIED_TITLE)
-                else:
+                if hwnd in self._chat_windows and not self._verify_chat_title(hwnd, name):
+                    return SendRefused(send_target.UNVERIFIED_TITLE)
+                if check is not None:
                     result = check(hwnd)
                     if result is not None:
                         return result if isinstance(result, SendRefused) else SendRefused(send_target.UNVERIFIED_TITLE)
@@ -951,7 +914,7 @@ class WeChatWindowController:
         return SendRefused(send_target.UNVERIFIED_TITLE)
 
     def send_message(self, hwnd: int, text: str, file_path: str | None = None, *, guard=None):
-        """Never re-activate or adopt another HWND after the destination was checked."""
+        """Never re-activate or adopt another HWND after navigation."""
         if not text or not guard or not self._validate_hwnd(hwnd) or not self._foreground_matches(hwnd):
             return SendRefused(send_target.UNVERIFIED_TITLE)
         if file_path:
@@ -988,7 +951,7 @@ class WeChatWindowController:
             group_name: Target group chat name.
             text: Message content.
             max_retries: Max retry attempts on failure.
-            check: Require a positive destination check on either type of window,
+            check: Recheck the local target and window before putting content on the clipboard,
                 before pasting and again before Enter. A refusal ends all retries.
 
         Returns:
@@ -1037,8 +1000,8 @@ class WeChatWindowController:
             search = getattr(check, "search", None)
             if search and search.blocked:
                 return SendRefused(send_target.AMBIGUOUS_NAME)
-            # Same-name contacts require proof of their alias on the selected search row.
-            chat_hwnd = None if search and search.namesake else self.find_chat_window(group_name)
+            # A detached private window only identifies a display name, never the alias.
+            chat_hwnd = None if search and not search.group else self.find_chat_window(group_name)
             if chat_hwnd:
                 return self._send_in_chat_window(chat_hwnd, group_name, text, file_path, check=check)
 
@@ -1140,7 +1103,7 @@ class WeChatWindowController:
         return self.send_message(hwnd, text, file_path=file_path, guard=guard)
 
     def _send_in_chat_window(self, hwnd: int, group_name: str, text: str, file_path=None, check=None):
-        """A detached window still needs a positive header read before sending."""
+        """Check the native title of a detached window, without screen recognition."""
         snapshot = self._capture_window_state(hwnd)
         try:
             if not self._bring_forward(hwnd) or not self._verify_chat_title(hwnd, group_name):
@@ -1299,6 +1262,9 @@ class WeChatWindowController:
                 logger.warning("Vision capture skipped: cannot navigate to %r", group_name)
                 return ""
             time.sleep(0.25)
+            # A media read still needs a positive title match before returning pixels.
+            if check is None and not title_names_chat(send_target.read_title(hwnd, bool(chat_hwnd)), group_name):
+                return ""
             if self._guard(hwnd, group_name, check) is not None:
                 return ""
             left, top, right, bottom = win32gui.GetWindowRect(hwnd)

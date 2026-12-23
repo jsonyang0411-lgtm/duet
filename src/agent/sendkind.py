@@ -45,7 +45,7 @@ REASONS = {"chat_changed": "这个聊天的 ref 现在指到别的聊天了", "c
            "upload_missing": "附件在机器人那边不见了", "files_unsupported": "这个机器人发不了文件",
            "note_failed": "机器人那边记账没成功，没发", "send_error": "微信那边出错了，可能已经发出去了",
            "not_sent": "微信没有收下", "NAMESAKE": "有两个同名的聊天，机器人不敢选", "GROUP_NO_NAME": "这个群在微信里还没有群名（按它的 ref 找过了，微信只能按名字打开聊天）：请在微信里起个群名，30 分钟内会重新核对待发消息",
-           "AMBIGUOUS_NAME": "搜索结果无法唯一定位", "UNVERIFIED_TITLE": "无法核实微信窗口标题",
+           "AMBIGUOUS_NAME": "无法用微信号或完整群名定位", "UNVERIFIED_TITLE": "无法确认微信窗口或焦点",
            "WRONG_CHAT": "微信打开的不是这个聊天", "NOT_A_GROUP": "这个名字的聊天不是群", "UNKNOWN_NAME": "找不到这个名字的聊天",
            "bookkeeping_failed": "机器人那边记账出了错，可能已经发出去了", "restart": "机器人重启了，不知道发出去没有"}
 UNSURE = {"indeterminate": "微信那边可能已经发出去了", "partial": "只发出去了一部分（话和文件各一半）",
@@ -179,6 +179,8 @@ def target_refusal(error):
 def blocked_delivery(name, reason, partial):
     if partial:
         return f"发给{framed(name)}的后续内容已拦截（{reason}）。已有部分发出，请核对微信，勿重发。"
+    if reason == REASONS["AMBIGUOUS_NAME"]:
+        return f"发给{framed(name)}前已拦截（{reason}），未发任何文字或附件。私聊不按备注搜索，请核对后手动发。"
     return f"发给{framed(name)}前已拦截（{reason}），未发任何文字或附件。请先在微信设唯一备注或手动发。"
 
 

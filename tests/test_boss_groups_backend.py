@@ -7,7 +7,7 @@ a private chat with us (``has_private_chat``); a watched group (``watch_group``)
 its lines go through the route as group messages, one by one in order in the poll thread (its catch-up once, oldest
 first, the lines at ``since`` or later; ``watch_caught_up`` once it ran; after a restart and a re-opened database only
 what was not handed on yet), this account's own lines there to the own-message hook; a send reaches a group by the
-name WeChat gives it, only when the window confirms the group title and member count.
+full name WeChat gives it. Media capture additionally verifies its title and member count.
 
 The real WcdbBackend over the fake WeChat 4 database of tests/test_new_friends.py (session rows without names, names
 from get_display_names, messages newest first, this account's own lines from its wxid without the data folder's suffix;
@@ -77,7 +77,7 @@ class GroupDb(WeChatDb):
 
 
 class Window:
-    """The WeChat window as the backend drives it: the search for a name opens a chat, ``check`` reads its title."""
+    """The WeChat window as the backend drives it: sends use local keys, media reads check the title."""
 
     def __init__(self):
         self.typed = []
@@ -895,7 +895,7 @@ def test_a_recall_in_a_watched_group_is_handed_on_as_wechats_line(tmp_path, db, 
 # ── sending into a group ──────────────────────────────────────────────────
 
 def sending(tmp_path, db, title, groups=(NOTICE_NAME,)):
-    """A run whose window searches by name and reads the opened chat's title (SEND_VERIFY_CHAT, on by default)."""
+    """A run with an offline window and an injectable title reader for media capture."""
     run = Run(tmp_path, db, groups=groups).start()
     del run.backend._send_and_confirm                                   # the real one: the window and its check
     run.backend._window = Window()
@@ -913,14 +913,14 @@ def test_a_send_reaches_a_watched_group_by_its_name(tmp_path, db, clock):
     assert run.backend._window.typed == [(GROUP_NAME, "你好小美～"), (GROUP_NAME, "我是品牌的运营")]
 
 
-def test_a_search_that_opens_another_chat_is_not_pasted_into(tmp_path, db, clock, caplog):
+def test_a_search_that_opens_another_chat_is_not_captured(tmp_path, db, clock, caplog):
     db.group(GROUP, GROUP_NAME, [BOSS, HER, ME_SENDER], clock.now - 60)
     db.say(HER, HER, "你好", clock.now - 30)                               # her private chat, known to the bot
     run = sending(tmp_path, db, HER_NAME)
     run.backend.watch_group(GROUP, since=clock.now)
     run.poll()
     caplog.set_level(logging.WARNING, logger="src.wechat.wcdb_backend")
-    refused = run.backend.send_text(GROUP, "你好小美～")
+    refused = run.backend._open_chat_check(GROUP, GROUP_NAME)(100)
     assert isinstance(refused, SendRefused) and not refused
     assert f"「{HER_NAME}」" in refused.reason and run.backend._window.typed == []
 
@@ -1060,7 +1060,7 @@ MEIMEI = "小美美"                                                          # 
 
 
 @pytest.mark.parametrize("known", ["session list", "console's list", "read"])
-def test_a_group_send_whose_search_opened_a_known_private_chat_is_refused(tmp_path, db, clock, known):
+def test_group_query_colliding_with_a_known_private_chat_is_refused_without_ocr(tmp_path, db, clock, known):
     db.group(GROUP, HER_NAME, [BOSS, HER, ME_SENDER], clock.now - 60)
     db.names[STRANGER] = MEIMEI
     if known == "session list":
@@ -1077,26 +1077,22 @@ def test_a_group_send_whose_search_opened_a_known_private_chat_is_refused(tmp_pa
     run.poll()
     refused = run.backend.send_text(GROUP, "你好小美～")
     assert isinstance(refused, SendRefused) and not refused
-    assert refused.reason == WRONG_CHAT.format(name=HER_NAME, title=MEIMEI) and len(reads) == 1
+    assert refused.reason == wcdb_backend.AMBIGUOUS_NAME and reads == []
     assert not run.backend.send_file(GROUP, str(tmp_path / "样品.png"))
     assert run.backend._screenshot_of(HER_NAME, GROUP) == ""
     assert run.backend._window.typed == [] and run.backend._window.shots == []
 
 
-def test_a_group_send_whose_title_reads_as_a_known_private_chat_of_the_groups_name_is_refused(tmp_path, db, clock):
-    """「小美🌸」 is no namesake of the group 「小美」 (the names differ: the search is typed), but OCR reads her title
-    「小美」: without a member count it may be hers, so the send is refused; with the group's count it goes."""
+def test_a_longer_private_name_blocks_group_keyboard_search_even_if_ocr_would_match(tmp_path, db, clock):
     db.group(GROUP, HER_NAME, [BOSS, HER, ME_SENDER], clock.now - 60)
     db.names[STRANGER] = "小美🌸"
     db.say(STRANGER, STRANGER, "在吗", clock.now - 30)
     run = sending(tmp_path, db, HER_NAME)
     run.backend.watch_group(GROUP, since=clock.now)
     run.poll()
-    refused = run.backend.send_text(GROUP, "你好小美～")
-    assert isinstance(refused, SendRefused) and refused.reason == WRONG_CHAT.format(name=HER_NAME, title=HER_NAME)
-    run.backend._title_reader = lambda hwnd: f"{HER_NAME} (3)"
-    assert run.backend.send_text(GROUP, "你好小美～") is True
-    assert run.backend._window.typed == [(HER_NAME, "你好小美～")]
+    reads = reading(run, f"{HER_NAME} (3)")
+    assert run.backend.send_text(GROUP, "你好小美～").reason == wcdb_backend.AMBIGUOUS_NAME
+    assert not run.backend._window.typed and not reads
 
 
 @pytest.mark.parametrize("titles", [
@@ -1107,48 +1103,48 @@ def test_a_group_send_whose_title_reads_as_a_known_private_chat_of_the_groups_na
     [""], ["……"], [RuntimeError("Windows has no OCR language installed")],      # cannot be read
 ], ids=["its title", "read again", "count cut", "full-width count cut", "count of 人 cut", "unknown contact",
         "its own name without a count", "nothing read", "no letters", "no OCR"])
-def test_group_send_requires_a_complete_matching_title(tmp_path, db, clock, titles):
+def test_group_capture_requires_a_complete_matching_title(tmp_path, db, clock, titles):
     db.group(GROUP, HER_NAME, [BOSS, HER, ME_SENDER], clock.now - 60)
     run = sending(tmp_path, db, "")
     reading(run, *titles)
     run.backend.watch_group(GROUP, since=clock.now)
     run.poll()
-    result = run.backend.send_text(GROUP, "你好小美～")
+    result = run.backend._screenshot_of(HER_NAME, GROUP)
     if titles[0] == f"{HER_NAME} (3)":
-        assert result is True and run.backend._window.typed == [(HER_NAME, "你好小美～")]
+        assert result == "shot.png" and run.backend._window.shots == [HER_NAME]
     else:
-        assert isinstance(result, SendRefused) and not run.backend._window.typed
+        assert not result and not run.backend._window.shots
 
 
-def test_a_group_whose_count_ocr_cut_off_is_refused(tmp_path, db, clock, caplog):
+def test_a_group_capture_with_truncated_count_is_refused(tmp_path, db, clock, caplog):
     db.group(GROUP, GROUP_NAME, [BOSS, HER, ME_SENDER], clock.now - 60)
     db.say(HER, HER, "你好", clock.now - 30)                    # her private chat, known (her name is in the group's)
     run = sending(tmp_path, db, f"{GROUP_NAME}(3")
     run.backend.watch_group(GROUP, since=clock.now)
     run.poll()
     with caplog.at_level(logging.INFO, logger="src.wechat.wcdb_backend"):
-        assert not run.backend.send_text(GROUP, "你好小美～")
+        assert not run.backend._screenshot_of(GROUP_NAME, GROUP)
         run.backend._title_reader = lambda hwnd: f"{GROUP_NAME}（3"
-        assert not run.backend.send_text(GROUP, "我是品牌的运营")
+        assert not run.backend._screenshot_of(GROUP_NAME, GROUP)
     assert not run.backend._window.typed
     assert sum("WRONG_CHAT" in r.getMessage() for r in caplog.records) == 2
 
 
-def test_a_private_send_requires_exact_match(tmp_path, db, clock):
+def test_a_private_capture_requires_exact_match(tmp_path, db, clock):
     listed = tmp_path / "data" / "private_chat_names.json"
     listed.parent.mkdir(exist_ok=True)
     listed.write_text(json.dumps({HER: HER_NAME, STRANGER: MEIMEI}, ensure_ascii=False), encoding="utf-8")
     run = sending(tmp_path, db, HER_NAME)
-    assert run.backend.send_text(HER, "你好～") is True
-    assert run.backend._window.typed == [(HER_NAME, "你好～")]
+    assert run.backend._screenshot_of(HER_NAME, HER) == "shot.png"
+    assert run.backend._window.shots == [HER_NAME]
     for title in ("小美美美美", "小美美美美(8", f"{HER_NAME}(3", f"{GROUP_NAME} (3)", MEIMEI):
         run = sending(tmp_path, db, title)
-        refused = run.backend.send_text(HER, "你好～")
+        refused = run.backend._open_chat_check(HER, HER_NAME)(100)
         assert isinstance(refused, SendRefused) and refused.reason == WRONG_CHAT.format(name=HER_NAME, title=title)
         assert run.backend._window.typed == []
 
 
-def test_a_refused_send_logs_the_ids_first_characters_and_the_verdict_only(tmp_path, db, clock, caplog):
+def test_a_refused_capture_or_send_logs_the_ids_first_characters_and_the_verdict_only(tmp_path, db, clock, caplog):
     """(second review, F12) The reason, with the names, goes back to the caller (PRM shows it on the draft); the log
     line has the chat id's first 8 characters and the verdict only: a known private chat opened for the group
     (WRONG_CHAT), another known chat (WRONG_CHAT), a group WeChat gives no name (GROUP_NO_NAME)."""
@@ -1163,9 +1159,9 @@ def test_a_refused_send_logs_the_ids_first_characters_and_the_verdict_only(tmp_p
     run.poll()
     caplog.set_level(logging.DEBUG, logger="src.wechat.wcdb_backend")
     caplog.clear()
-    assert run.backend.send_text(GROUP, "你好小美～").reason == WRONG_CHAT.format(name=GROUP_NAME, title=MEIMEI)
+    assert run.backend._open_chat_check(GROUP, GROUP_NAME)(100).reason == WRONG_CHAT.format(name=GROUP_NAME, title=MEIMEI)
     run.backend._title_reader = lambda hwnd: f"{NOTICE_NAME} (4)"
-    assert run.backend.send_text(GROUP, "你好小美～").reason == WRONG_CHAT.format(name=GROUP_NAME,
+    assert run.backend._open_chat_check(GROUP, GROUP_NAME)(100).reason == WRONG_CHAT.format(name=GROUP_NAME,
                                                                                   title=f"{NOTICE_NAME} (4)")
     assert run.backend.send_text(nameless, "你好").reason == GROUP_NO_NAME
     said = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]

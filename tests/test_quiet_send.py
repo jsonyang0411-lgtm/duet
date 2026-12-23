@@ -91,11 +91,7 @@ def rig(monkeypatch):
     keys, clip = [], []
     monkeypatch.setattr(wc, "send_combo", lambda mod, key: keys.append(("combo", mod, key)))
     monkeypatch.setattr(wc, "press_key", lambda key: keys.append(("key", key)))
-    from src.wechat.chat_chores import ChatChores
     monkeypatch.setattr(wc.send_target, "read_title", lambda *a: "读书群 (3)")
-    monkeypatch.setattr(wc.send_target, "search_rows", lambda hwnd: [
-        dict(t="群聊", x0=.10, x1=.16, y0=.11, y1=.15), dict(t="读书群", x0=.15, x1=.25, y0=.20, y1=.23)])
-    monkeypatch.setattr(ChatChores, "_click_row", lambda self, h, row, **kw: keys.append(("select", row["t"])))
     monkeypatch.setattr(controller, "_set_clipboard", lambda text, private=False: clip.append((text, private)))
     monkeypatch.setattr(controller, "_validate_hwnd", lambda h: h in windows)
     monkeypatch.setattr(controller, "_foreground_matches", lambda h: desktop.foreground == h)
@@ -298,7 +294,7 @@ def test_without_its_own_window_the_main_window_search_is_used_without_the_alt_t
     assert rig.controller.send_to_chat("读书群", "你好") is True
     assert rig.keys == [
         ("combo", CTRL, 0x32),                                   # Ctrl+2 contacts
-        ("combo", CTRL, 0x46), ("combo", CTRL, 0x41), ("combo", CTRL, 0x56), ("select", "读书群"),  # search
+        ("combo", CTRL, 0x46), ("combo", CTRL, 0x41), ("combo", CTRL, 0x56), ("key", 0x0D),  # search
         ("combo", CTRL, 0x41), ("combo", CTRL, 0x56), ("key", 0x0D),   # replace the input box, send
     ]
     assert rig.clip == [("读书群", True), ("你好", True)]
@@ -379,11 +375,6 @@ class MainWindowScreen:
             self.boxes[self.chat] = text if self.selected else self.boxes.get(self.chat, "") + text
         self.selected = False
 
-    def select(self, hwnd, row, **kw):
-        assert self.focus == "search" and self.search == row["t"] and kw["exact"]
-        self.rig.keys.append(("select", row["t"]))
-        self.chat, self.focus, self.search, self.selected = row["t"], "input", "", False
-
     def press(self, key):
         self.rig.keys.append(("key", key))
         if self.rig.desktop.foreground != MAIN or key != 0x0D:
@@ -416,7 +407,6 @@ def screen(rig, monkeypatch, request):
     screen = MainWindowScreen(rig)
     monkeypatch.setattr(wc, "send_combo", screen.combo)
     monkeypatch.setattr(wc, "press_key", screen.press)
-    monkeypatch.setattr("src.wechat.chat_chores.ChatChores._click_row", screen.select)
     rig.activate.side_effect = screen.activate
     monkeypatch.setattr(rig.controller, "_set_clipboard_file",
                         lambda path, as_image=False, private=False: rig.clip.append(
@@ -429,7 +419,7 @@ def test_the_text_replaces_what_the_chats_input_box_holds(screen):
     assert screen.rig.controller.send_to_chat("读书群", "你好") is True
     assert screen.sent == [("读书群", "你好")]               # the draft did not go along
     keys = screen.rig.keys
-    after_search = keys.index(("select", "读书群")) + 1           # the caret is in the input box from here on
+    after_search = keys.index(("key", 0x0D)) + 1           # the caret is in the input box from here on
     assert keys[after_search:] == [("combo", CTRL, 0x41), ("combo", CTRL, 0x56), ("key", 0x0D)]
 
 
@@ -445,7 +435,7 @@ def test_no_retry_when_focus_lost_after_paste(screen):
     screen.paste = paste_then_lose_the_window
     assert isinstance(rig.controller.send_to_chat("读书群", "你好"), wc.SendRefused)
     assert pastes == ["读书群", "你好"]
-    assert not screen.sent and ("key", 0x0D) not in rig.keys
+    assert not screen.sent and rig.keys.count(("key", 0x0D)) == 1  # navigation only
 
 
 def test_a_file_replaces_what_the_chats_input_box_holds_too(screen, tmp_path):
@@ -489,7 +479,6 @@ def waiting(rig, monkeypatch):
     screen = MainWindowScreen(rig)
     monkeypatch.setattr(wc, "send_combo", screen.combo)
     monkeypatch.setattr(wc, "press_key", screen.press)
-    monkeypatch.setattr("src.wechat.chat_chores.ChatChores._click_row", screen.select)
     rig.activate.side_effect = screen.activate
     rig.controller = controller
     return SimpleNamespace(rig=rig, screen=screen, clock=clock, controller=controller)

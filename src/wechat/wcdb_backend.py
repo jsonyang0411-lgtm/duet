@@ -736,7 +736,7 @@ class WcdbBackend(AbstractWeChatBackend):
         self._voice: Optional[object] = None
         self._config = config
         self._voice_config = config
-        # No configuration switch or OCR failure may disable send verification.
+        # Title reader for read-only media capture. Keyboard sends do not use OCR.
         self._title_reader = None
         self._burst = MessageBurstBuffer(
             enabled=bool(getattr(config, "message_burst_enabled", True)),
@@ -913,7 +913,7 @@ class WcdbBackend(AbstractWeChatBackend):
 
     def send_text(self, chat_id: str, content: str) -> bool:
         """Send a text into a chat (the relay's results, PRM's drafts, the WeChat edge's sends): the
-        window types the chat's name into WeChat's search.  A chat whose name cannot lead to it gets a
+        window searches by private alias or full group name.  A chat whose name cannot lead to it gets a
         falsy ``SendRefused`` with the reason, and nothing is typed (``_window_target``)."""
         if not content:
             return False
@@ -1413,9 +1413,9 @@ class WcdbBackend(AbstractWeChatBackend):
             contacts = None
         group = self._chat_is_group.get(talker, talker.endswith("@chatroom"))
         complete = chats is not None and bool(contacts)
-        search = send_target.plan(talker, name, group, known, contacts, complete=complete)
-        if any(row.get("chat") == talker and row.get("name") and send_target.key(row["name"]) != send_target.key(name)
-               for row in chats or ()):
+        search = send_target.plan(talker, name, group, known, contacts)
+        if group and any(row.get("chat") == talker and row.get("name")
+                         and send_target.key(row["name"]) != send_target.key(name) for row in chats or ()):
             search = send_target.Search(group, changed=True)
         return search, {n for t, n in known if t != talker}, complete
 
@@ -2984,7 +2984,7 @@ class WcdbBackend(AbstractWeChatBackend):
         """``{"is_group", "others"}`` for a window chore in this chat (chat_chores ``title_match``, real PC 2026-12-04): is
         it a group, and every other chat this account knows by a name (read by this run, the session list, the console's
         list of private chats), as ``(name, is_group)``: a title read with an OCR slip is taken only when none of them
-        reads as well (as the send path's SEND_VERIFY_CHAT compares, ``_open_chat_check``)."""
+        reads as well (as media capture compares, ``_open_chat_check``)."""
         known = [(str(t), str(n or "")) for names in (self._chat_names, getattr(self, "_session_names", None) or {},
                                                         self._listed_private_names())
                  for t, n in list(names.items()) if str(t) != chat]
@@ -4211,7 +4211,7 @@ class WcdbBackend(AbstractWeChatBackend):
         if refused is not None:
             return ""
         with self._window_lock:
-            return self._window.capture_chat_media(name, **self._check_kwargs(talker, name))
+            return self._window.capture_chat_media(name, check=self._open_chat_check(talker, name))
 
     def _capture_media_screenshot(self, group_name: str) -> str:
         """The relay's screenshot of a picture it cannot find on disk, serialized with
@@ -4219,10 +4219,19 @@ class WcdbBackend(AbstractWeChatBackend):
         with self._window_lock:
             return self._window.capture_chat_media(group_name)
 
-    # ── Every outgoing part must prove its own destination ─────────────
+    # ── Keyboard sends and read-only media capture ─────────────────────
 
     def _check_kwargs(self, talker: str, name: str) -> dict:
-        return {"check": self._open_chat_check(talker, name)}
+        """Resolve each part under the window lock. No title or search-panel OCR."""
+        search, _, _ = self._search_target(talker, name)
+
+        def check(hwnd):
+            if search.blocked or (search.group and self._chat_names.get(talker, name) != name):
+                return SendRefused(AMBIGUOUS_NAME)
+            return None
+
+        check.search = search
+        return {"check": check}
 
     def _read_title(self, hwnd: int) -> str:
         if self._title_reader is not None:
@@ -4230,11 +4239,11 @@ class WcdbBackend(AbstractWeChatBackend):
         return send_target.read_title(hwnd, hwnd in self._window._chat_windows)
 
     def _open_chat_check(self, talker: str, name: str):
-        # Revalidate under the window lock, after any wait behind another send.
+        """A screenshot must still prove the requested title before returning any pixels."""
         search, others, complete = self._search_target(talker, name)
 
         def check(hwnd):
-            if search.blocked:
+            if search.changed or search.namesake:
                 return SendRefused(AMBIGUOUS_NAME)
             for look in range(VERIFY_LOOKS):
                 try:
@@ -4252,14 +4261,13 @@ class WcdbBackend(AbstractWeChatBackend):
                     shown = " ".join(title.split())[:40]
                     if search.alias and search.alias.casefold() in send_target.key(title).casefold():
                         shown = "非目标聊天"
-                    logger.warning("Not sending to %s…: WRONG_CHAT", talker[:8])
+                    logger.warning("Not capturing %s…: WRONG_CHAT", talker[:8])
                     return SendRefused(WRONG_CHAT.format(name=name, title=shown))
                 if look + 1 < VERIFY_LOOKS:
                     time.sleep(VERIFY_PAUSE_SEC)
-            logger.warning("Not sending to %s…: UNVERIFIED_TITLE", talker[:8])
+            logger.warning("Not capturing %s…: UNVERIFIED_TITLE", talker[:8])
             return SendRefused(UNVERIFIED_TITLE)
 
-        check.search = search
         return check
 
     # ── Voice recognition helpers ────────────────────────────────────
@@ -4672,6 +4680,6 @@ class WcdbBackend(AbstractWeChatBackend):
         Returns True if the keyboard send action completed successfully.
         No confirmation polling — the window controller already retries
         on failure, and polling WCDB adds 3s of latency for marginal gain.
-        The target check is mandatory for every send.
+        Use a fresh local search key for every send.
         """
         return self._window.send_to_chat(group_name, content, **self._check_kwargs(talker, group_name))

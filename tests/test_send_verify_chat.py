@@ -1,4 +1,4 @@
-"""A send needs positive evidence of the requested private or group title."""
+"""Keyboard sends use local identifiers. Media capture still requires a verified title."""
 
 import logging
 import os
@@ -92,6 +92,14 @@ def test_the_window_sends_when_the_check_lets_it():
 
 # ── the backend: what it knows of the chats decides ─────────────────────────────
 
+class Directory:
+    def get_contacts(self):
+        return [{"username": AMY, "alias": "amy_sample"}]
+
+    def get_sessions(self):
+        return []
+
+
 class Window:
     """The window as the backend drives it: the search opens a chat, ``check`` looks at it."""
 
@@ -103,7 +111,7 @@ class Window:
         refused = check(100) if check is not None else None
         if refused is not None:
             return refused
-        self.typed.append((name, text))
+        self.typed.append((check.search.alias or name, text))
         return True
 
     def send_file_to_chat(self, name, path, max_retries=2, check=None):
@@ -127,6 +135,7 @@ def setup(tmp_path, monkeypatch):
         backend._chat_is_group = {AMY: False, "room1@chatroom": True}
         backend._session_names = {AMY: "Amy", "wxid_amychen": "Amy陈", "room2@chatroom": "Amy粉丝群"}
         backend._window = Window()
+        backend.with_client = lambda fn: fn(Directory())
         reads = []
         titles = list(titles)
 
@@ -141,75 +150,59 @@ def setup(tmp_path, monkeypatch):
     return make
 
 
-def test_the_chat_asked_for_is_sent_to(setup):
-    backend, reads = setup(["Amy"])
+@pytest.mark.parametrize("setting", ["on", "off"])
+@pytest.mark.parametrize("title", ["", RuntimeError("OCR unavailable")])
+def test_legacy_setting_has_no_effect_on_keyboard_sends(setup, setting, title):
+    backend, reads = setup([title], send_verify_chat=setting)
     assert backend.send_text(AMY, "寄样信息") is True
-    assert backend._window.typed == [("Amy", "寄样信息")] and reads == [100]
+    assert backend.send_file(AMY, "demo.png") is True
+    assert backend.send_text(ROOM, "大家好") is True
+    assert backend._window.typed == [("amy_sample", "寄样信息"), ("amy_sample", "<文件 demo.png>"), ("测试群", "大家好")]
+    assert reads == []
 
 
-def test_another_known_chat_is_refused_and_nothing_is_typed(setup):
-    backend, reads = setup(["Amy陈"])
-    result = backend.send_text(AMY, "寄样信息")
-    assert isinstance(result, SendRefused) and not result
-    assert "「Amy陈」" in result.reason and "「Amy」" in result.reason
-    assert backend._window.typed == []
-    assert len(reads) == 1
-
-
-def test_a_screen_that_shows_another_chat_refuses_immediately(setup):
-    backend, reads = setup(["Amy陈", "Amy"])
-    assert isinstance(backend.send_text(AMY, "寄样信息"), SendRefused)
-    assert len(reads) == 1 and not backend._window.typed
-
-
-def test_a_group_opened_for_a_private_chat_is_refused(setup):
-    backend, _ = setup(["Amy同学群 (8)"])
-    assert not backend.send_text(AMY, "寄样信息")
-    assert backend._window.typed == []
-
-
-@pytest.mark.parametrize("title", ["", "Amy同学", "A…", RuntimeError("OCR unavailable")])
-def test_no_positive_match_refuses_every_time_even_with_legacy_off_setting(setup, title):
-    backend, reads = setup([title], send_verify_chat="off")
-    for text in ("第一句", "第二句"):
-        assert isinstance(backend.send_text(AMY, text), SendRefused)
-    assert len(reads) == 2 * (VERIFY_LOOKS if not title or isinstance(title, Exception) else 1)
-    assert not backend._window.typed
-
-
-def test_a_transient_empty_title_can_recover(setup):
-    backend, reads = setup(["", "Amy"])
-    assert backend.send_text(AMY, "寄样信息") is True and len(reads) == 2
-
-
-def test_files_and_screenshots_are_checked_too(setup, tmp_path):
-    backend, _ = setup(["Amy陈"])
-    assert not backend.send_file(AMY, str(tmp_path / "a.png"))
+@pytest.mark.parametrize("wrong", ["Amy陈", "Amy同学群 (8)", "A…"])
+def test_other_private_or_group_title_stops_media_capture_immediately(setup, wrong):
+    backend, reads = setup([wrong, "Amy"])
     assert backend._screenshot_of("Amy", AMY) == ""
-    assert backend._window.typed == [] and backend._window.shots == []
+    assert reads == [100] and not backend._window.shots
 
 
-def test_a_group_is_checked_against_its_own_title(setup):
+@pytest.mark.parametrize("title", ["", RuntimeError("OCR unavailable")])
+def test_unreadable_media_title_never_disables_capture_guard(setup, title):
+    backend, reads = setup([title])
+    for _ in range(2):
+        assert backend._screenshot_of("Amy", AMY) == ""
+    assert len(reads) == 2 * VERIFY_LOOKS
+    assert not backend._window.shots
+
+
+def test_transient_empty_media_title_can_recover(setup):
+    backend, reads = setup(["", "Amy"])
+    assert backend._screenshot_of("Amy", AMY) == "shot.png" and len(reads) == 2
+
+
+def test_group_media_matches_full_title(setup):
     backend, _ = setup(["测试群 (35)"])
-    assert backend.send_text("room1@chatroom", "大家好") is True
+    assert backend._screenshot_of("测试群", ROOM) == "shot.png"
 
 
 @pytest.mark.parametrize("title", ["测试群(35", "测试群（35", "测试群", "Amy同学", "Amy同学群 (8)"])
-def test_group_requires_a_positive_title_and_count(setup, title):
+def test_group_media_requires_a_positive_title_and_count(setup, title):
     backend, reads = setup([title])
-    assert isinstance(backend.send_text(ROOM, "大家好"), SendRefused)
+    assert backend._screenshot_of("测试群", ROOM) == ""
     assert not backend._window.typed and len(reads) == 1
 
 
 @pytest.mark.parametrize("title", ["Amy陈", "Amy", "Amy粉丝群"])
-def test_a_group_send_into_another_chat_is_refused(setup, caplog, title):
+def test_a_group_capture_in_another_chat_is_refused(setup, caplog, title):
     backend, reads = setup([title])
     caplog.set_level(logging.WARNING, logger="src.wechat.wcdb_backend")
-    refused = backend.send_text(ROOM, "大家好")
+    refused = backend._open_chat_check(ROOM, "测试群")(100)
     assert isinstance(refused, SendRefused) and refused.reason == WRONG_CHAT.format(name="测试群", title=title)
     assert backend._window.typed == [] and len(reads) == 1
     [line] = [r.getMessage() for r in caplog.records]
-    assert line.startswith(f"Not sending to {ROOM[:8]}…:") and "WRONG_CHAT" in line
+    assert line.startswith(f"Not capturing {ROOM[:8]}…:") and "WRONG_CHAT" in line
     assert ROOM not in line and "测试群" not in line and title not in line
 
 
