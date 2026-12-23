@@ -43,7 +43,8 @@ def _named_rows(lines):
             if m[2] in products:
                 return lines
             products[m[2]] = m
-        price = re.fullmatch(r"商品尾号 (\w{4}) (.+)，核对 (\d+) 个规格，(.+)，三平台到手 (.+) 元，共同有效至 (.+)", x)
+        price = re.fullmatch(r"商品尾号 (\w{4}) (.+)，核对 (\d+) 个规格，(.+)，"
+                             r"((?:三平台|小红书(?:、抖音|、视频号)?)到手 [\d.]+ 元)，共同有效至 (.+)", x)
         if price:
             if price[1] in prices:
                 return lines
@@ -55,7 +56,7 @@ def _named_rows(lines):
         p = prices[tail]
         name = re.sub(r"^…\w{4} → ", "", product[1])
         rows.append(f"{name}（尾号 {tail}） · {product[3]} 元 · 佣金 {product[4]} · {product[5]}")
-        rows.append(f"{p[2]}，{p[3]} 个规格，{p[4]}，三平台到手 {p[5]} 元")
+        rows.append(f"{p[2]}，{p[3]} 个规格，{p[4]}，{p[5]}")
         terms.append(p[6].removesuffix("。现价已对齐，无需自动补报"))
     if len(set(terms)) == 1:
         rows.append("共同有效至 " + terms[0])
@@ -72,6 +73,9 @@ def _named_rows(lines):
             x = "新建定向计划并读回口令"
         if x.startswith("有效期："):
             x = x.removesuffix(" (3000-01-01 00:00:00)")
+        if x.startswith("店主确认该买手无"):
+            rows.insert(0, x)
+            continue
         if re.fullmatch(r"券 \d+：.+（ID 尾号 \w{4}）：.+ → 满 \d+ 减 \d+，直播价 \d+ 元；券「.+」", x) and not _RISK.search(x):
             continue
         if x.startswith("直播价券：执行时给她计划里"):

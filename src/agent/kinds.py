@@ -222,7 +222,11 @@ class PlatformKind(Kind):
         names = ({"dy", "wx"} if action.get("action") == shared_channel.ACTION
                  else set(platforms.action_cli_names(action)))
         if action.get("action") in pricecheck.ACTIONS:
-            names.update(("dy", "wx", "xhs", "jst"))
+            absent = (payload.get("price_scope") or {}).get("absent", ())
+            if "dy" not in absent:
+                names.update(("dy", "jst"))
+            if "wx" not in absent:
+                names.add("wx")
         held = []
         try:
             for name in sorted(names):                  # one global order for the rare multi-platform preview
@@ -529,14 +533,17 @@ class PlatformKind(Kind):
         checks, extra = [], {}
         if action["action"] in pricecheck.ACTIONS:
             try:
-                checks, problems, extra = pricecheck.audit(self.s, platforms, cfg, catalog, action, block.get("run") or {})
+                scope = payload.get("price_scope")
+                checks, problems, extra = pricecheck.audit(
+                    self.s, platforms, cfg, catalog, action, block.get("run") or {},
+                    **({"scope": scope} if scope else {}))
             except pricecheck.Unclear as exc:
                 problems = [str(exc)]
             except Exception as exc:
                 problems = [f"取不到完整核价数据（{type(exc).__name__}），请核实平台登录、账号及商品目录"]
             if problems:
-                return Preview(False, problems=["三平台核价未通过，口令和券暂未办。"
-                                                + "；".join(safe(p, ids) for p in problems)])
+                return Preview(False, problems=["买手核价未通过，口令和券暂未办。"
+                                                + "；".join(safe(p, ids) for p in problems)], payload=extra)
         if "sample_balance" in block:
             # Recomputed under the same CLI locks on every approval. A partial
             # receipt must invalidate the old preview even if no product vanished.

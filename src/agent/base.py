@@ -122,6 +122,9 @@ class Ctx:
     exchange_filed: bool = False
     prior_samples: dict = field(default_factory=dict)  # current her_orders evidence by number, no addresses
     shared_request: str = ""  # this operator turn only, never a tool argument
+    fresh_price_text: bool = False  # only a fresh, standalone owner text at the WeChat door
+    price_questions: dict = field(default_factory=dict)  # buyers in the preceding operator turn
+    price_reply: dict = field(default_factory=dict)  # owner statement for this turn only
     stock_scan: dict = field(default_factory=dict)  # latest owner inventory scan only
     critic: Dict[str, int] = field(default_factory=dict)      # "<turn>:<lineage>" -> the rework rounds the visual critic handed back (critic.py, P13)
 

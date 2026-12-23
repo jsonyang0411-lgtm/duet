@@ -3820,8 +3820,12 @@ class Watcher(ConsoleDoor, Marking):
                     explicit = not forwarded and (parse_line(line.get("text")) is not None or bool(_quoted_card(line.get("quote"))))
                     token = req.explicit_card.set(explicit)
                     try:
+                        session.ctx.fresh_price_text = bool(
+                            line.get("fresh_owner") and not note and not forwarded and not images
+                            and line.get("kind") == "text" and not req.attached(line) and said == line.get("text"))
                         out = session.turn(said, images, operator=not forwarded)
                     finally:
+                        session.ctx.fresh_price_text = False
                         req.explicit_card.reset(token)
                 finally:
                     session.ctx.revises_send = ()

@@ -721,6 +721,8 @@ class Proposals:
         return Handled(tell, f"{said}，他核对过 #{number} 第 {n} 项，同样的事可以再提议了。")
 
     def _blocked(self, item: dict, automatic=None) -> str:
+        if automatic is not None and item["kind"] == "platform" and item["payload"].get("price_scope"):
+            return "本次按店主确认的实际平台核价，请店主核对范围和券后手动审批"
         if is_dy_channel(item):
             for other in self._items(item["bundle"]):
                 if commission_for(other, item) and other["state"] != "done":

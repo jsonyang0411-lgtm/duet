@@ -13,13 +13,21 @@ from datetime import datetime
 from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
 
-from . import dossier
+from . import dossier, price_scope
 
 ACTIONS = ("xhs.direct_plan", "xhs.coupon_replace")
 
 
 class Unclear(ValueError):
     pass
+
+
+class MissingAccount(Unclear):
+    """Only a unique, verified XHS buyer can be the subject of an owner follow-up."""
+
+    def __init__(self, message, scope):
+        super().__init__(message)
+        self.scope = scope
 
 
 def _one(values, what):
@@ -58,7 +66,7 @@ def _find_uid(api, cfg, run, number):
     return candidate["uid"]
 
 
-def accounts(settings, who, *, api=None, cfg=None, run=None, focus=""):
+def accounts(settings, who, *, api=None, cfg=None, run=None, focus="", scope=None):
     """No nickname, last-four, heard fact, or account shared between dossiers."""
     path = Path(settings.agent_home) / "dossiers.db"
     if not path.is_file():
@@ -84,8 +92,26 @@ def accounts(settings, who, *, api=None, cfg=None, run=None, focus=""):
     def mine(kind):
         return [r for r in live if r["creator_id"] == creator and r["kind"] == kind]
 
+    absent = scope["absent"] if scope is not None else []
+    binding = dict(creator=creator, account=dossier.akey(who), absent=absent)
+    if scope is not None and (absent not in (["dy"], ["wx"], ["dy", "wx"])
+                              or scope.get("account") != binding["account"]
+                              or scope.get("creator", creator) != creator):
+        raise Unclear("核价范围与小红书买手档案不符，请重新核实")
     result, missing = {}, []
-    for kind, label in (("dy_uid", "抖音 UID"), ("wx_id", "微信带货 ID")):
+    if absent:
+        result["price_scope"] = binding
+    unrecorded = []
+    for shop, kind, label in (("dy", "dy_uid", "抖音 UID"), ("wx", "wx_id", "微信带货 ID")):
+        kinds = ("dy_uid", "dy_no") if shop == "dy" else ("wx_id",)
+        recorded = any(r["creator_id"] == creator and r["kind"] in kinds and r["state"] != "rejected"
+                       for r in rows)
+        if not recorded:
+            unrecorded.append(shop)
+        if shop in absent:
+            if recorded:
+                raise Unclear(f"档案中已有{price_scope.LABELS[shop]}账号线索，与无账号说明冲突，请先核实")
+            continue
         matches = mine(kind)
         if kind == "dy_uid" and len(matches) > 1:
             primary = [r for r in matches if dossier._detail(r).get("verified") in dossier.VERIFIED]
@@ -114,6 +140,8 @@ def accounts(settings, who, *, api=None, cfg=None, run=None, focus=""):
             raise Unclear("账号归属不一致")
         result[kind] = value
     if missing:
+        if set(unrecorded) - set(absent):
+            raise MissingAccount("同一达人档案中" + "、".join(missing), dict(binding, unrecorded=unrecorded))
         raise Unclear("同一达人档案中" + "、".join(missing))
     return result
 
@@ -312,7 +340,7 @@ def _when(api, epoch):
     return datetime.fromtimestamp(epoch, api._BEIJING).strftime("%Y-%m-%d %H:%M")
 
 
-def audit(settings, api, cfg, catalog, action, plan, *, card_prices=None, focus=""):
+def audit(settings, api, cfg, catalog, action, plan, *, card_prices=None, focus="", scope=None):
     """Return stable evidence for the approval digest. No model-supplied price or identity is accepted."""
     spec = plan.get("coupons") or {}
     if not spec and plan.get("steps") == ["code"]:
@@ -333,21 +361,36 @@ def audit(settings, api, cfg, catalog, action, plan, *, card_prices=None, focus=
         raise Unclear("取不到小红书商品与可售 SKU 数据")
     config = cfg.get("xhs_price_activity") or {}
     act = api.xhs_price_activity(cfg, now)
-    if config.get("problems") or any((cfg.get(k) or {}).get("problems") for k in ("dy_campaign", "wx_price")):
+    absent = (scope or {}).get("absent", [])
+    use_dy, use_wx = "dy" not in absent, "wx" not in absent
+    if (config.get("problems") or (use_dy and (cfg.get("dy_campaign") or {}).get("problems"))
+            or ((use_dy or use_wx) and (cfg.get("wx_price") or {}).get("problems"))):
         raise Unclear("活动设置错误，核对活动编号、叠加和期限")
-    layers = api.wx_price_layers(cfg, now)
+    layers = api.wx_price_layers(cfg, now) if use_dy or use_wx else {}
+    dy_until = layers["dy_until"] if use_dy else None
+    wx_until = layers["steps_until"] if use_wx else None
     listing = api._coupon_listing(cfg, run, api._note_step("coupon_list"), spec["nick"]) if spec else []
-    dy, wx = _index(catalog, "dy"), _index(catalog, "wx")
+    dy = _index(catalog, "dy") if use_dy else {}
+    wx = _index(catalog, "wx") if use_wx else {}
     campaigns = {}
     channels, evidence, facts, problems = {}, [], [], []
+    question = {}
     try:
-        ids = accounts(settings, action["creator_platform_id"], api=api, cfg=cfg, run=run, focus=focus)
-        if not {"dy", "wx"} <= set(cfg["dirs"]):
+        ids = accounts(settings, action["creator_platform_id"], api=api, cfg=cfg, run=run, focus=focus, scope=scope)
+        if not ({"dy", "wx"} - set(absent)) <= set(cfg["dirs"]):
             raise Unclear("取不到抖音或微信小店数据，检查平台配置")
-        offers = _wx(api, cfg, run, ids["wx_id"])
+        offers = _wx(api, cfg, run, ids["wx_id"]) if use_wx else []
         unknown = ""
+    except MissingAccount as exc:
+        question = {"price_question": exc.scope}
+        unknown = str(exc)
     except Unclear as exc:
         unknown = str(exc)
+    scope_label = "三平台"
+    if absent and not unknown:
+        scope_label = "小红书" + ("、抖音" if use_dy else "") + ("、视频号" if use_wx else "")
+        labels = "、".join(price_scope.LABELS[p] for p in absent)
+        facts.append(f"店主确认该买手无{labels}账号，本次只核{scope_label}，须店主手动审批。")
     for item in items:
         label = "商品尾号 " + item[-4:]
         price = prices.get(item) or {}
@@ -375,7 +418,7 @@ def audit(settings, api, cfg, catalog, action, plan, *, card_prices=None, focus=
             if len(sku_map) != len(xhs.get("skus", [])):
                 raise Unclear("小红书目录 SKU 重复")
             net, coupon_end, detail, terms = _coupon(api, spec, listing, item, base, now)
-            ends = [v for v in (act["until"], layers["steps_until"], layers["dy_until"], coupon_end) if v]
+            ends = [v for v in (act["until"], wx_until, dy_until, coupon_end) if v]
             quotes = []
             if len({sku_map.get(s) for s in price["skus"]}) != len(price["skus"]):
                 raise Unclear("可售规格或商家编码重复，先核实规格对应关系")
@@ -383,31 +426,40 @@ def audit(settings, api, cfg, catalog, action, plan, *, card_prices=None, focus=
                 code = sku_map.get(sku)
                 if not code:
                     raise Unclear("可售规格缺商家编码，先同步商品目录")
-                product, dy_sku = _one(dy.get(code, []), f"{code} 抖音同规格")
-                spu, wx_sku = _one(wx.get(code, []), f"{code} 微信同规格")
-                w, wx_end, wx_terms = _wx_price(api, offers, spu, wx_sku, now, layers)
-                try:
-                    if product not in channels:
-                        channels[product] = _dy(api, cfg, run, ids["dy_uid"], product, now, layers, campaigns)
-                    d, until, channel = _dy_price(channels[product], dy_sku, code)
-                except AccessStopped:
-                    raise
-                except Unclear as exc:
-                    raise Unclear(f"{code} 小红书 {api._fen_text(net)}、微信 {api._fen_text(w)} 元"
-                                  + ("，到手价不一致" if net != w else "") + f"。{exc}") from exc
-                ends.extend([wx_end, until or wx_end])
+                product = dy_sku = channel = d = until = None
+                spu = wx_sku = w = wx_end = wx_terms = None
+                if use_wx:
+                    spu, wx_sku = _one(wx.get(code, []), f"{code} 微信同规格")
+                    w, wx_end, wx_terms = _wx_price(api, offers, spu, wx_sku, now, layers)
+                    ends.append(wx_end)
+                if use_dy:
+                    product, dy_sku = _one(dy.get(code, []), f"{code} 抖音同规格")
+                    try:
+                        if product not in channels:
+                            channels[product] = _dy(api, cfg, run, ids["dy_uid"], product, now, layers, campaigns)
+                        d, until, channel = _dy_price(channels[product], dy_sku, code)
+                    except AccessStopped:
+                        raise
+                    except Unclear as exc:
+                        if not use_wx:
+                            raise
+                        raise Unclear(f"{code} 小红书 {api._fen_text(net)}、微信 {api._fen_text(w)} 元"
+                                      + ("，到手价不一致" if net != w else "") + f"。{exc}") from exc
+                    if until:
+                        ends.append(until)
                 quotes.append((sku, code, channel, product, dy_sku, spu, wx_sku, d, w, wx_end, until, wx_terms))
-                if d != w or d != net:
+                if (use_dy and d != net) or (use_wx and w != net):
                     advice = ("先核对直降漏报，补报影响整条商品、所有达人，必须单独请店主审批，"
                               "全 SKU 生效并复核后再配券" if not rows else "先核对各平台活动、券和叠加，重新预览")
-                    raise Unclear(f"{code} 到手价不一致，小红书 {api._fen_text(net)}、抖音 {api._fen_text(d)}、"
-                                  f"微信 {api._fen_text(w)} 元。{advice}")
+                    amounts = "、".join(f"{name} {api._fen_text(value)}" for name, value in
+                                       (("小红书", net), ("抖音", d), ("微信", w)) if value is not None)
+                    raise Unclear(f"{code} 到手价不一致，{amounts} 元。{advice}")
             through = min(ends)
-            line = (f"{label}，核对 {len(quotes)} 个规格，{detail}，三平台到手 {api._fen_text(net)} 元，"
+            line = (f"{label}，核对 {len(quotes)} 个规格，{detail}，{scope_label}到手 {api._fen_text(net)} 元，"
                     f"共同有效至 {_when(api, through)}")
             if coupon_end and coupon_end > through:
                 line += f"。券到 {_when(api, coupon_end)}，跨期可能不同价，须店主确认并到期复核"
-            if not rows:
+            if not rows and (use_dy or use_wx):
                 line += "。现价已对齐，无需自动补报"
             facts.append(line)
             evidence.append((item, state, base, net, through, coupon_end, terms, quotes))
@@ -417,14 +469,17 @@ def audit(settings, api, cfg, catalog, action, plan, *, card_prices=None, focus=
         except Unclear as exc:
             problems.append(f"{label}，{exc}")
     if problems:
-        return facts, problems, {}
-    camp = api.dy_campaign(cfg, now) or {}
+        return facts, problems, question
+    camp = (api.dy_campaign(cfg, now) or {}) if use_dy else {}
     data = [ids, act["id"], act["until"], camp.get("id"), camp.get("until"),
-            layers["dy_until"], layers["steps_until"], evidence]
+            dy_until, wx_until, evidence]
     digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
     if card_prices is not None:
         # Publish figures only once the whole batch has passed, never on partial success.
         card_prices.update({item: dict(base=base, net=net, until=through,
                                        skus={q[0] for q in quotes}, daily=prices[item]["min"])
                             for item, _, base, net, through, _, _, quotes in evidence})
-    return facts, [], {"price_check": digest}
+    extra = {"price_check": digest}
+    if absent:
+        extra["price_scope"] = ids["price_scope"]
+    return facts, [], extra

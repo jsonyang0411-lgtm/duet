@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import live_status, metrics, readonly, requirements
+from . import live_status, metrics, price_scope, readonly, requirements
 from .base import Ctx, ReadLimited, ToolResult, clean_terminal, wrap_untrusted
 from .kinds import unlogged
 from .settings import PLAYBOOK_DIR, concurrency_of
@@ -248,6 +248,8 @@ class Session:
         if self.ctx.by != "look" or self.ctx.turn > 1:
             self.ctx.cooperation_chat = ""
         self.ctx.shared_request = text if operator and self.ctx.by in ("", "operator") else ""
+        direct = not images and (not self.ctx.by or self.ctx.fresh_price_text)
+        price_scope.begin(self.ctx, self.ctx.shared_request if direct else "")
         self.ctx.read_links.clear()
         readonly.remember_links(self.ctx, text)
         self.log({"event": "operator" if operator else "note", "text": text, "images": [str(p) for p in images]})
