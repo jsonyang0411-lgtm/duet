@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
-from . import assist as _assist, pricecheck, shared_channel, xhs_samples
+from . import assist as _assist, cooperation, pricecheck, shared_channel, xhs_samples
 from .base import ToolError, wrap_untrusted
 from .settings import ASSIST_FILE, WORKER_FILE, compact_cards, load_module
 
@@ -806,6 +806,9 @@ class OrderKind(_AssistKind):
         again = "-again" if payload.get("command") == "create-again" else ""
         return [verb + again, payload["spec"], *(["--loan"] if payload.get("loan") else [])]
 
+    def verify(self, payload):
+        return super().verify(payload) or cooperation.check_order(self.s, payload)
+
     def _region(self, payload) -> str:
         try:
             r = json.loads(self._spec(payload).read_text(encoding="utf-8")).get("receiver") or {}
@@ -910,7 +913,13 @@ class OrderKind(_AssistKind):
 
     def execute(self, item, key, say, held):
         p = item["payload"]
+        reservation = {}
+        problem = cooperation.check_order(self.s, p, reservation)
+        if problem:
+            return Outcome("failed", [problem], problem, {}, problem)
         out = self._write(item, [*self._argv(p, "create"), "--yes-i-read-this", p["fingerprint"]], say)
+        if out.state == "failed" and reservation and not cooperation.release(self.s, reservation):
+            out.lines.append("置换选款已变化，原名额暂保留，请核实。")
         if out.state == "unknown":     # assist.py's own 「settle」 (a record only it can make) comes with the lines it printed
             out.lines.append("  助手自己也记着这一张的结果不确定，它的 settle 命令（见上面的几行）要店主在聚水潭看过以后另外记。")
         return out

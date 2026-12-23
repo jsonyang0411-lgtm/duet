@@ -19,7 +19,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
-from . import changes, scheduler
+from . import changes, cooperation, scheduler
 from .base import ToolError
 from .kinds import Kind, Outcome, Preview, plain, safe, state_name
 from .settings import autonomy_of, compact_cards, own_phones
@@ -333,11 +333,11 @@ class SendKind(Kind):
                 return f"文件 {f['path']} 在提议以后被改过"
         if payload.get("deliver_at") and float(payload["deliver_at"]) <= scheduler.wall():
             return f"定的时间（{scheduler.fmt_when(payload['deliver_at'])}）已经过了"
-        return self.look(payload)[1]
+        return cooperation.check_reply(self.s, payload) or self.look(payload)[1]
 
     def guard(self, item: dict) -> str:
         _, dead, down = self.look(item["payload"])
-        return down or dead
+        return down or dead or cooperation.check_reply(self.s, item["payload"])
 
     def preview(self, payload: dict, held: Any = None) -> Preview:
         chat, dead, down = self.look(payload, same_name=False)

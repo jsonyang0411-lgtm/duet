@@ -49,6 +49,7 @@ def hydrate(session: Any, ref: str) -> Tuple[str, list]:
                     raise ReadLimited(result.retry_read_sec, gateway=True)
                 if not result.error:
                     chat = result.text
+                    session.ctx.cooperation_chat = chat
                     images = result.images
             except ReadLimited:
                 raise

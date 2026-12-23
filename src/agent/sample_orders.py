@@ -239,6 +239,7 @@ def filing(book, ctx, payload, evidence, cutoff):
         if any(before[k][0] > evidence[k][0] for k in before.keys() & evidence.keys()):
             raise ToolError(f"{at} 已根据较新的指令预览，请核对新卡。")
         if (same and not changed and photos >= incoming
+                and payload.get("cooperation") == row["payload"].get("cooperation")
                 and bool(payload.get("allow_repeat")) == bool(row["payload"].get("allow_repeat"))):
             _link(book, ctx, row["id"])
             raise Reused(f"同一寄样仍在 {at}，保留原预览和对图依据，不再列一项。只改话术就只提议回复。")

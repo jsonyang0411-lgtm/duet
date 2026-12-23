@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, creato
     kind TEXT NOT NULL, text TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '', source TEXT NOT NULL,
     UNIQUE (creator_id, kind, ref, text));
 CREATE TABLE IF NOT EXISTS imported (key TEXT PRIMARY KEY, creator_id INTEGER NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS creator_cooperation (creator_id INTEGER PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ship_notes (creator_id INTEGER PRIMARY KEY, text TEXT NOT NULL, created_at REAL NOT NULL,
     expires_at REAL NOT NULL, used_at REAL);
 """
@@ -762,6 +763,10 @@ class Dossiers:
                 raise DossierError(f"不能合并：{LABELS[r['kind']]} {shown(r['kind'], r['value'])} 在「{a['name']}」和「{b['name']}」"
                                    "那边一边认、一边说「不是她的」，先请店主说清是哪个。")
         with self._mutex, self.db:
+            from . import cooperation
+            if not self.db.in_transaction:
+                self.db.execute("BEGIN IMMEDIATE")
+            cooperation.merge(self.db, a["id"], b["id"])
             for r in self.facts(b["id"], live=False):
                 k = mine.get((r["kind"], r["vkey"]))
                 if k is None:
@@ -815,6 +820,11 @@ class Dossiers:
         facts = self._all("SELECT * FROM facts WHERE creator_id = ? ORDER BY id", me["id"])
         names = [r["alias"] for r in self._all("SELECT alias FROM aliases WHERE creator_id = ? ORDER BY rowid", me["id"])]
         lines = [f"# {me['name']}（#{me['id']}）"]
+        from . import cooperation
+        with self._mutex:
+            state = cooperation.current(self.db, me["id"])
+        if state:
+            lines.append(cooperation.describe(state))
         if names:
             lines.append("别名：" + "、".join(names[:8]) + (f"……还有 {len(names) - 8} 个" if len(names) > 8 else ""))
         if me["note"]:
