@@ -16,7 +16,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, List
 
-from .. import critic, wechat
+from .. import cooperation, critic, wechat
 from .. import proposals as P
 from .. import scheduler
 from ..base import LOCAL, READ, WRITE, Ctx, Registry, Tool, ToolError, ToolResult
@@ -118,6 +118,16 @@ def _schedule(settings, ctx: Ctx, args: dict) -> ToolResult:
 
 def _file_send(settings, ctx: Ctx, payload: dict) -> ToolResult:
     ref = payload["ref"]
+    if ctx.by == "look" and ctx.exchange_reply and ref == ctx.focus:
+        if (ctx.exchange_filed or payload["messages"] != [ctx.exchange_reply]
+                or payload.get("files") or payload.get("deliver_at")):
+            raise ToolError("本轮只提醒她自行重选，不重复提议或承诺多寄。")
+        payload["exchange"] = cooperation.reply_token(settings, ref, ctx.exchange_reply)
+    elif ctx.by == "look" and ref == ctx.focus and cooperation.is_promise(payload["messages"]):
+        problem = cooperation.promise_guard(settings, ref)
+        if problem:
+            raise ToolError(problem)
+        payload["selection_reply"] = True
     if ctx.by == "pipeline":
         payload.update(pipeline=ctx.pipeline, auto_ok=False)
     kind = SendKind(settings)

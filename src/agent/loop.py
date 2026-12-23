@@ -243,6 +243,10 @@ class Session:
         self._read_wait = 0
         self._gateway_limit = False
         self.ctx.shared_uids.clear()
+        self.ctx.prior_samples.clear()
+        self.ctx.exchange_reply, self.ctx.exchange_filed = "", False
+        if self.ctx.by != "look" or self.ctx.turn > 1:
+            self.ctx.cooperation_chat = ""
         self.ctx.shared_request = text if operator and self.ctx.by in ("", "operator") else ""
         self.ctx.read_links.clear()
         readonly.remember_links(self.ctx, text)
@@ -446,6 +450,14 @@ class Session:
                 reading = (requirements.reading(self.proposals, self.ctx, args.get("target"))
                            if name == "chat_read" and isinstance(args, dict) else None)
                 res = self.registry.call(self.ctx, name, args)
+                if (name in ("dossier_update", "propose_sample_order") and self.ctx.exchange_reply
+                        and not self.ctx.exchange_filed and self.ctx.by == "look"):
+                    reply = self.registry.call(self.ctx, "propose_wechat_send", {
+                        "chat": self.ctx.focus, "text": self.ctx.exchange_reply, "auto_ok": True})
+                    self.ctx.exchange_filed = not reply.error
+                    res.text += "\n" + ("提醒未提议成功：" if reply.error else "已提议提醒她自选，尚未发出，勿重复回复。") + reply.text
+                    res.error = res.error or reply.error
+                    res.untrusted = res.untrusted or reply.untrusted
                 if name == "chat_read" and not res.error and getattr(self.proposals, "_relay", None):
                     # Only the CLI header may identify a name lookup, never a quoted message.
                     head = re.search(r"，ref ([0-9a-f]{12})）", "\n".join(res.text.splitlines()[:2]))
@@ -457,6 +469,9 @@ class Session:
                 self.log({"event": "tool_crash", "tool": name, "error": f"{type(e).__name__}: {e}"})
                 res = ToolResult(f"「{name}」出错了（{type(e).__name__}）。", error=True, issue="crash")
         if name == "chat_read" and not res.error and (not self.ctx.focus or args.get("target") == self.ctx.focus):
+            if self.ctx.by == "look" and self.ctx.focus and args.get("target") == self.ctx.focus:
+                with self._tool_lock:
+                    self.ctx.cooperation_chat = (self.ctx.cooperation_chat + "\n" + res.text)[-CONTEXT_CHARS:]
             readonly.remember_links(self.ctx, res.text)
             target = str(args.get("target") or "").strip()
             if re.fullmatch("[0-9a-f]{12}", target):

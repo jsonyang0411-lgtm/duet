@@ -108,7 +108,7 @@ from .ops.wechat import parse_change, parse_reason
 from .outbox import AWAY, Outbox
 from .pace import ALL, FIRSTS, FIRST_LOOKS_PER_HOUR, LOOKS_PER_HOUR, Pace
 from . import prefetch as prefetch_mod
-from . import requirements as req
+from . import cooperation, requirements as req
 from . import friend_followup
 from .proposals import _FULL, compact_digits, execution_order, parse_line
 from .reflector import Reflector
@@ -2189,7 +2189,7 @@ class Watcher(ConsoleDoor, Marking):
             if not bound or self.proposals._paused():
                 return over(req.UNREAD, "需求版本待核对，请重新预览。")
             for item in bound:
-                problem = req.check(self.proposals, item)
+                problem = cooperation.check_reply(self.settings, item["payload"]) or req.check(self.proposals, item)
                 if problem:
                     return over(problem, problem)
                 versions.update(item["checked"])

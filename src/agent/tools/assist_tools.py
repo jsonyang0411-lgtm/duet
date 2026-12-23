@@ -310,6 +310,15 @@ def run_command(ctx: Ctx, argv: list, spec: "Spec", args: dict) -> ToolResult:
                 path = confine(ctx, rel)
                 if relative(ctx, path) == rel and path.is_file() and 0 < path.stat().st_size <= IMAGE_MAX_BYTES:
                     covers.append(path)
+    if spec.name == "her_orders" and isinstance(data, dict):
+        for row in data.get("orders") or []:
+            if not isinstance(row, dict) or not _ORDER.fullmatch(str(row.get("order_no") or "")):
+                continue
+            person = row.get("daren") or {}
+            if not isinstance(person, dict) or not isinstance(row.get("items"), list):
+                continue
+            codes = [h.get("code") if isinstance(h, dict) else None for h in row["items"]]
+            ctx.prior_samples[row["order_no"]] = (person.get("platform_no"), row.get("status"), codes)
     if spec.ids:
         spec.ids(ctx, args, data, out)                  # (before the answer is cut: what she was found by is not cut;
                                                         # for an answer out of the short memory as well: each session's own)

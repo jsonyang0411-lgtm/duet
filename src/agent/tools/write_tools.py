@@ -19,7 +19,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .. import courier, picks, sample_orders, shared_channel, sheetseen
+from .. import cooperation, courier, picks, sample_orders, shared_channel, sheetseen
 from .. import proposals as P
 from ..phones import phone_in
 from ..base import WRITE, Ctx, Registry, Tool, ToolError, ToolResult
@@ -266,6 +266,7 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
     if loan is None:
         spec["hats"] = _selected_hats(ctx, spec["hats"])
         sample_orders.complete_batch(ctx, spec)
+        agreement = cooperation.prepare(ctx, creator, spec["hats"])
     rel, sha = _write(ctx, "寄样单", spec)
     service = spec.get("logistics", "ZTO" if loan is not None else "")
     allowed = courier.allowed_codes(settings)
@@ -276,6 +277,7 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
     payload = {"spec": rel, "spec_sha256": sha, "command": "create-again" if again else "create", "loan": loan is not None,
                "action": action, "creator": creator}
     if action == sample_orders.SAMPLE:
+        payload.update(agreement)
         payload["sample_spec"] = sample_orders.describe(spec)
         if ctx.sample_selection:
             payload["recognition_only"] = True

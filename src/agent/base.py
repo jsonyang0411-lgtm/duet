@@ -117,6 +117,10 @@ class Ctx:
     input_versions: dict = field(default_factory=dict)  # trusted input references for this turn
     revises_send: tuple = ()  # original (bundle, n) from the operator's explicit edit, never from model args
     shared_uids: set = field(default_factory=set)  # current, exact dossier reads only
+    cooperation_chat: str = ""  # current chat reads (including forwarded material), never an owner command
+    exchange_reply: str = ""  # deterministic proposal awaiting normal WRITE checks
+    exchange_filed: bool = False
+    prior_samples: dict = field(default_factory=dict)  # current her_orders evidence by number, no addresses
     shared_request: str = ""  # this operator turn only, never a tool argument
     stock_scan: dict = field(default_factory=dict)  # latest owner inventory scan only
     critic: Dict[str, int] = field(default_factory=dict)      # "<turn>:<lineage>" -> the rework rounds the visual critic handed back (critic.py, P13)
