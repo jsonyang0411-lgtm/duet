@@ -5,7 +5,7 @@ the words that go with it) and delivers them through ``Relay.deliver``, one ``se
 
 * the bot being away, a 429 (its ``retry_after``), a 503: nothing is lost, the whole queue waits (``_pause``, a monotonic time)
   and the door goes on with its events, the operator's lines and its looks;
-* a message that ends ``failed`` / ``expired`` (or that the bot refuses) is asked again, up to ``MAX_TRIES`` times with a
+* an unverified destination is terminal. Other failed or expired messages are tried up to ``MAX_TRIES`` times with a
   growing wait, under a NEW ``send_id`` (the bot never sends one id twice) with its files uploaded again; one that is only
   ``queued`` / ``sending`` after the wait is asked again under the SAME id (the answer shows what became of it);
 * a retry of the same id uses the same upload ids (a picture is uploaded once); an upload the bot no longer knows is uploaded
@@ -26,6 +26,7 @@ import threading
 from functools import wraps
 from typing import Any, Callable, List, Optional
 
+from .sendkind import target_refusal
 from .wechat import LOCAL_FILE, RelayError
 
 MAX_MESSAGES = 50
@@ -175,9 +176,15 @@ class Outbox:
     def _one(self, ref: str, msg: dict) -> bool:
         """True when the queue moved (the message is over, or it was changed so that it can be tried at once)."""
         try:
-            status, _ = self._hand_over(ref, msg)
+            status, error = self._hand_over(ref, msg)
         except RelayError as e:
             return self._refused(msg, e)
+        if status in ("failed", "partial") and target_refusal(error):
+            if msg["card"] and msg["card"] not in self.lost:
+                self.lost.append(msg["card"])
+            self._drop(msg)
+            self.log("给店主的消息因微信目标未核实已拦截，不重试。请检查店主备注。")
+            return True
         if status == "superseded" and "review" in msg:
             self._drop(msg)
             return True

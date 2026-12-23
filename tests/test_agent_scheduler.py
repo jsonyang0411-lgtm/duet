@@ -381,6 +381,20 @@ def test_a_chat_that_was_renamed_or_a_send_the_bot_refused_is_told_and_never_rep
     assert d.relay.sends_to(GROUP) == [] and d.relay.sends_to(HER) == []
 
 
+def test_target_refusal_is_terminal_and_names_the_scheduled_chat(d):
+    ask(d, chat=HER, text=OK_TEXT)
+    d.operator_says("执行 5001")
+    d.relay.outcomes += ["failed:WRONG_CHAT: untrusted"]
+    d.clock.t = local(16, 14, 31)
+    d.step()
+    assert rows(d)[0]["state"] == S.FAILED
+    notice = d.told()[-1]
+    assert all(word in notice for word in ("小美测试", "已拦截", "未发任何", "备注", "手动发"))
+    assert "untrusted" not in notice
+    d.step(600)
+    assert not d.relay.sends_to(HER) and len([s for s in d.told() if "已拦截" in s]) == 1
+
+
 def test_a_row_the_process_died_on_is_told_at_start_and_is_not_sent_again(d):
     ask(d)
     d.operator_says("执行 5001")

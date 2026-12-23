@@ -113,7 +113,7 @@ from . import friend_followup
 from .proposals import _FULL, compact_digits, execution_order, parse_line
 from .reflector import Reflector
 from .scope import FIRST, FIRST_RETRY_SEC, IGNORE, WAIT, Scopes
-from .sendkind import assets_of, attach_path, sheets_of, confirmed_rename
+from .sendkind import assets_of, attach_path, sheets_of, confirmed_rename, blocked_delivery, target_refusal
 from . import live_status
 from .settings import clean_cards, compact_cards
 from .watchstate import (CANDIDATE_KEEP_SEC, CANDIDATES_KEPT, IGNORED_NICKNAMES_KEPT, IGNORED_ORDER_KEEP_SEC,  # noqa: F401
@@ -2229,6 +2229,12 @@ class Watcher(ConsoleDoor, Marking):
             self.sched.put_back(rid, now + SCHEDULE_RETRY_SEC, "机器人联系不上")
             return
         if went < total:
+            refused = target_refusal(error)
+            if refused and status in ("failed", "partial"):
+                line = blocked_delivery(row.get("chat_name", ""), refused, went > 0 or status == "partial")
+                self.sched.settle(rid, scheduler_mod.FAILED, refused)
+                self.tell(f"【定时 #{rid}】{line}")
+                return
             why = scrub(plain(error))[:50] or status
             if went == 0 and status in ("failed", "expired"):
                 self.sched.settle(rid, scheduler_mod.FAILED, why)

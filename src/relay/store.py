@@ -160,6 +160,7 @@ _ADDED_COLUMNS = (
     # src/prm's 大脑 (PRM_PLAN=on, 2026-12-02): a draft job held for its burst's plan (``hold`` / ``release``); NULL:
     # not held.  ``append_pending`` never touches it (her later line re-times ``ready_at``, never the hold)
     ("relay_jobs", "held_until", "REAL"),
+    ("relay_jobs", "delivery_refused", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 
@@ -905,7 +906,7 @@ class RelayStore:
                 status = "done" if ok else "failed"
             self._conn.execute(
                 "UPDATE relay_jobs SET status = ?, finished_at = ?, result_text = ?, result_json = ?,"
-                " delivered = 0 WHERE id = ?",
+                " delivered = 0, delivery_refused = 0 WHERE id = ?",
                 (status, now, text, json.dumps(payload or {}, ensure_ascii=False), job_id),
             )
             if session_id and row["kind"] == ADMIN:           # a prm job never carries on a session
@@ -930,7 +931,7 @@ class RelayStore:
             ids = [int(r["id"]) for r in rows]
             if ids:
                 self._conn.executemany(
-                    "UPDATE relay_jobs SET status = 'lost', delivered = 0 WHERE id = ?",
+                    "UPDATE relay_jobs SET status = 'lost', delivered = 0, delivery_refused = 0 WHERE id = ?",
                     [(i,) for i in ids],
                 )
                 self._conn.commit()
@@ -957,10 +958,19 @@ class RelayStore:
         states (a running job is never a result to send)."""
         with self._tx():
             rows = self._conn.execute(
-                "SELECT * FROM relay_jobs WHERE delivered = 0 AND status IN"
+                "SELECT * FROM relay_jobs WHERE delivered = 0 AND delivery_refused = 0 AND status IN"
                 f" ({', '.join('?' * len(FINAL_STATES))}) ORDER BY id", FINAL_STATES,
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def mark_refused(self, job_id: int, status: str) -> None:
+        """Persist the stop across restarts without recording successful delivery."""
+        with self._tx():
+            self._conn.execute(
+                "UPDATE relay_jobs SET delivery_refused = 1 WHERE id = ? AND status = ? AND kind = ? AND delivered = 0",
+                (job_id, status, ADMIN),
+            )
+            self._conn.commit()
 
     def mark_delivered(self, job_id: int, status: str) -> None:
         """Only if the job is still in ``status`` (a later change needs its own message)."""

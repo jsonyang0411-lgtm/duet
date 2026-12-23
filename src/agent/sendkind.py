@@ -45,6 +45,7 @@ REASONS = {"chat_changed": "这个聊天的 ref 现在指到别的聊天了", "c
            "upload_missing": "附件在机器人那边不见了", "files_unsupported": "这个机器人发不了文件",
            "note_failed": "机器人那边记账没成功，没发", "send_error": "微信那边出错了，可能已经发出去了",
            "not_sent": "微信没有收下", "NAMESAKE": "有两个同名的聊天，机器人不敢选", "GROUP_NO_NAME": "这个群在微信里还没有群名（按它的 ref 找过了，微信只能按名字打开聊天）：请在微信里起个群名，30 分钟内会重新核对待发消息",
+           "AMBIGUOUS_NAME": "搜索结果无法唯一定位", "UNVERIFIED_TITLE": "无法核实微信窗口标题",
            "WRONG_CHAT": "微信打开的不是这个聊天", "NOT_A_GROUP": "这个名字的聊天不是群", "UNKNOWN_NAME": "找不到这个名字的聊天",
            "bookkeeping_failed": "机器人那边记账出了错，可能已经发出去了", "restart": "机器人重启了，不知道发出去没有"}
 UNSURE = {"indeterminate": "微信那边可能已经发出去了", "partial": "只发出去了一部分（话和文件各一半）",
@@ -165,6 +166,20 @@ def file_entry(workspace: Path, rel: str, sheets: Optional[Path] = None, to_crea
     if not data:
         raise ToolError(f"{rel} 是空的、读不了，或者超过 {MAX_FILE_BYTES // 1024 // 1024} MB：不能发。")
     return {"path": rel, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+
+
+def target_refusal(error):
+    """Only trust the protocol code. The rest could contain private or hostile OCR text."""
+    code = re.sub(r"^sent_so_far=\d+/\d+; ", "", error or "").partition(":")[0]
+    if code in ("AMBIGUOUS_NAME", "UNVERIFIED_TITLE", "WRONG_CHAT", "NOT_A_GROUP", "NAMESAKE", "UNKNOWN_NAME"):
+        return REASONS[code]
+    return ""
+
+
+def blocked_delivery(name, reason, partial):
+    if partial:
+        return f"发给{framed(name)}的后续内容已拦截（{reason}）。已有部分发出，请核对微信，勿重发。"
+    return f"发给{framed(name)}前已拦截（{reason}），未发任何文字或附件。请先在微信设唯一备注或手动发。"
 
 
 def _reason(error: str) -> str:
@@ -430,6 +445,16 @@ class SendKind(Kind):
         if went == len(msgs):
             more = f"，带 {len(files)} 个文件" if files else ""
             return Outcome("done", [f"已发出去：{went} 条{more}。"], "已发出去", record, "已发出去")
+        refused = target_refusal(error)
+        if refused and status in ("failed", "partial"):
+            partial = bool(went or status == "partial")
+            record["target_refused"] = True
+            line = blocked_delivery(p.get("name", ""), refused, partial)
+            if partial:
+                line += f"核实后回「已处理 {item['bundle']} 的 {item['n']}」。"
+            return Outcome("unknown" if partial else "failed", [line],
+                           "已拦截后续发送，部分已发，勿重发" if partial else "发前已拦截，未发任何内容，不自动重试",
+                           record, line)
         why, said_why = _why(error)
         definite = status in ("failed", "expired")
         if went == 0 and definite:

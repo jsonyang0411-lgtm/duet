@@ -218,6 +218,10 @@ def receipt(number, steps, todo, skipped, waits, left, unsure, partial=False):
         if waits:
             extra.append("没有动、在等核对的：" + "；".join(f"第 {it['n']} 项等第 {on['n']} 项" for it, on in waits))
         for n in sorted(pending):
+            blocked = next((s.lines[0] for s in steps if s.n == n and s.lines and s.target_refused), "")
+            if blocked:
+                extra.append(plain(blocked))
+                continue
             where = "微信" if by_n.get(n, {}).get("kind") in ("send", "wechat.name_group") else "后台"
             after = [str(w["n"]) for w, on in waits if on["n"] == n]
             then = f"，再回「执行 {number} 的 {'、'.join(after)}」接着做" if after else ""

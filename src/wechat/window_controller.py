@@ -8,6 +8,8 @@ Design principles:
 5. Comprehensive diagnostic logging at every step.
 """
 
+from __future__ import annotations
+
 import ctypes
 import io
 import logging
@@ -17,6 +19,7 @@ import subprocess
 import time
 import uuid
 
+from . import send_target
 from .keyboard import press_key, send_combo
 from .quiet_send import (
     CLIPBOARD_PRIVACY_FORMATS,
@@ -311,20 +314,14 @@ def _score_window(hwnd: int) -> WindowCandidate:
 class WeChatWindowController:
     """Manages WeChat main window discovery, validation, and activation.
 
-    Usage:
-        ctrl = WeChatWindowController()
-        hwnd = ctrl.find_and_validate()
-        if hwnd and ctrl.activate(hwnd):
-            navigated = ctrl.navigate_to_chat(hwnd, "group name")
-            if navigated:
-                ctrl.send_message(hwnd, "Hello")
+    Production sends use send_to_chat or send_file_to_chat with the backend's destination check.
     """
 
     # ── Navigation timing constants ─────────────────────────────────
     SEARCH_FOCUS_DELAY: float = 0.15       # after Ctrl+F
     PASTE_DELAY: float = 0.05              # after Ctrl+A / after set clipboard
     SEARCH_POPULATE_DELAY: float = 0.3     # after paste into search
-    SELECT_RESULT_DELAY: float = 0.15      # after Enter on search result
+    SELECT_RESULT_DELAY: float = 0.15      # after selecting the verified result
     CLIPBOARD_DELAY: float = 0.03          # after set clipboard (pre-paste)
     ENTER_SEND_DELAY: float = 0.1          # after Enter to send
     PASTE_SEND_DELAY: float = 0.15         # after Ctrl+V paste in send
@@ -852,219 +849,100 @@ class WeChatWindowController:
         )
         return False
 
-    def navigate_to_chat(self, hwnd: int, group_name: str) -> bool:
-        """Navigate to a specific group chat using keyboard-only input.
-
-        Flow: Contacts tab → Ctrl+F → Ctrl+A → paste name → Enter.
-        The Contacts-tab-first approach avoids the "搜一搜" global search
-        redirect that occurs when searching from the main chat list.
-        If Contacts tab navigation fails, falls back to searching from
-        the current view.
-        """
-        if not group_name:
-            logger.error("navigate_to_chat: empty group_name")
-            return False
-
-        if not self._validate_hwnd(hwnd):
-            logger.error(f"navigate_to_chat: invalid HWND={hwnd}")
-            return False
-
-        if not self._foreground_matches(hwnd):
-            adopted = self._current_wechat_foreground_hwnd()
-            if adopted:
-                hwnd = self._adopt_foreground_hwnd(hwnd, "before navigation")
+    def navigate_to_chat(self, hwnd: int, group_name: str, search=None):
+        """Select exactly one result in the intended section. Never hit Enter in search."""
+        search = search or send_target.Search()
+        if search.blocked:
+            return SendRefused(send_target.AMBIGUOUS_NAME)
+        if not group_name or not self._validate_hwnd(hwnd) or not self._foreground_matches(hwnd):
+            return SendRefused(send_target.UNVERIFIED_TITLE)
+        try:
+            if not self._goto_contacts_tab(hwnd) or not self._foreground_matches(hwnd):
+                return SendRefused(send_target.UNVERIFIED_TITLE)
+            send_combo(0x11, 0x46)
+            time.sleep(self.SEARCH_FOCUS_DELAY)
+            if not self._validate_hwnd(hwnd) or not self._foreground_matches(hwnd):
+                return SendRefused(send_target.UNVERIFIED_TITLE)
+            send_combo(0x11, 0x41)
+            time.sleep(self.PASTE_DELAY)
+            if search.alias and not self._session:
+                self._set_clipboard(search.alias, private=True)
             else:
-                logger.error(
-                    "navigate_to_chat: WeChat is not the active foreground window. "
-                    f"{self.get_foreground_info()}"
-                )
-                return False
-
-        if not self._foreground_matches(hwnd):
-            logger.error(
-                "navigate_to_chat: WeChat is not the active foreground window. "
-                f"{self.get_foreground_info()}"
-            )
-            return False
-
-        logger.info(
-            "Navigating to chat: '%s' (HWND=%s, keyboard-only)", group_name, hwnd,
-        )
-
-        # Phase 0: Navigate to Contacts tab to avoid 搜一搜 redirect.
-        # When searching from the Contacts tab, the search box finds
-        # contacts and group chats without routing through 搜一搜.
-        self._goto_contacts_tab(hwnd)
-        hwnd = self._adopt_foreground_hwnd(hwnd, "after contacts tab")
-
-        # Phase 1: Ctrl+F to focus search box
-        send_combo(0x11, 0x46)  # Ctrl+F
-        time.sleep(self.SEARCH_FOCUS_DELAY)
-        hwnd = self._adopt_foreground_hwnd(hwnd, "after Ctrl+F")
-        if not self._validate_hwnd(hwnd):
-            logger.error("navigate_to_chat: HWND became invalid after Ctrl+F")
-            return False
-
-        # Phase 2: Select any existing search text and replace with group name
-        send_combo(0x11, 0x41)  # Ctrl+A
-        time.sleep(self.PASTE_DELAY)
-        self._clipboard_text(group_name, hwnd)
-        time.sleep(self.CLIPBOARD_DELAY)
-        send_combo(0x11, 0x56)  # Ctrl+V
-        time.sleep(self.SEARCH_POPULATE_DELAY)  # wait for search results to populate
-        hwnd = self._adopt_foreground_hwnd(hwnd, "after search paste")
-        if not self._validate_hwnd(hwnd):
-            logger.error("navigate_to_chat: HWND became invalid after search paste")
-            return False
-
-        # Phase 3: Press Enter to select the first search result
-        press_key(0x0D)  # Enter
-        time.sleep(self.SELECT_RESULT_DELAY)
-        hwnd = self._adopt_foreground_hwnd(hwnd, "after search Enter")
-        if not self._validate_hwnd(hwnd):
-            logger.error("navigate_to_chat: HWND became invalid after search Enter")
-            return False
-
-        if not self._verify_chat_title(hwnd, group_name):
-            # UIA may be unavailable (2-node skeleton). Accept as long as
-            # foreground stayed with us through every step.
-            if self._foreground_matches(hwnd):
-                logger.warning(
-                    "Navigation to '%s' completed via keyboard; "
-                    "UIA title verification unavailable.", group_name,
-                )
-            else:
-                logger.error(
-                    "Navigation to '%s' lost foreground. %s",
-                    group_name, self.get_foreground_info(),
-                )
-                return False
-
-        return hwnd
+                self._clipboard_text(search.alias or group_name, hwnd)
+            time.sleep(self.CLIPBOARD_DELAY)
+            if not self._foreground_matches(hwnd):
+                return SendRefused(send_target.UNVERIFIED_TITLE)
+            send_combo(0x11, 0x56)
+            time.sleep(self.SEARCH_POPULATE_DELAY)
+            # Re-read before selection: async search can reorder results.
+            row = send_target.exact_row(send_target.search_rows(hwnd), group_name, search)
+            if not row or not self._foreground_matches(hwnd):
+                return SendRefused(send_target.AMBIGUOUS_NAME)
+            again = send_target.exact_row(send_target.search_rows(hwnd), group_name, search)
+            if not again or any(row[k] != again[k] for k in ("x0", "x1", "y0", "y1")) or not self._foreground_matches(hwnd):
+                return SendRefused(send_target.AMBIGUOUS_NAME)
+            from .chat_chores import ChatChores
+            ChatChores(window_controller=self)._click_row(hwnd, again, exact=True)
+            time.sleep(self.SELECT_RESULT_DELAY)
+            if not self._validate_hwnd(hwnd) or not self._foreground_matches(hwnd):
+                return SendRefused(send_target.UNVERIFIED_TITLE)
+            return hwnd
+        except Exception:
+            # No error text, search value, screenshot or contact identifier in logs.
+            return SendRefused(send_target.AMBIGUOUS_NAME)
 
     def _verify_chat_title(self, hwnd: int, group_name: str) -> bool:
-        """Try to verify we're in the right chat using window title or UIA."""
-        # Check window title for group name
+        """Only an exact title. Arbitrary UIA descendants include the search box and contact list."""
         try:
             title = win32gui.GetWindowText(hwnd) or ""
-            if group_name in title:
-                return True
+            if title and title not in MAIN_WINDOW_TITLES:
+                return title_names_chat(title, group_name)
+            return title_names_chat(send_target.read_title(hwnd), group_name)
+        except Exception:
+            return False
+
+    def _guard(self, hwnd, name, check):
+        try:
+            if self._validate_hwnd(hwnd) and self._foreground_matches(hwnd):
+                if check is None:
+                    if not self._verify_chat_title(hwnd, name):
+                        return SendRefused(send_target.UNVERIFIED_TITLE)
+                    title = send_target.read_title(hwnd, hwnd in self._chat_windows)
+                    if not title_names_chat(title, name):
+                        return SendRefused(send_target.UNVERIFIED_TITLE)
+                else:
+                    result = check(hwnd)
+                    if result is not None:
+                        return result if isinstance(result, SendRefused) else SendRefused(send_target.UNVERIFIED_TITLE)
+                if self._foreground_matches(hwnd):
+                    return None
         except Exception:
             pass
+        return SendRefused(send_target.UNVERIFIED_TITLE)
 
-        # Try UIA
-        try:
-            import uiautomation as uia
-            root = uia.ControlFromHandle(hwnd)
-            if root:
-                for child, depth in uia.WalkControl(root, maxDepth=4):
-                    try:
-                        name = child.Name or ""
-                        if group_name in name:
-                            logger.debug(f"UIA found '{group_name}' at depth {depth}")
-                            return True
-                    except Exception:
-                        pass
-        except ImportError:
-            pass
-        except Exception as e:
-            logger.debug(f"UIA verify failed: {e}")
-
-        return False
-
-    # ── Internals ─────────────────────────────────────────────────
-
-    def send_message(self, hwnd: int, text: str, file_path: str | None = None) -> bool:
-        """Send a text message via keyboard only: Ctrl+A → Ctrl+V → Enter.
-
-        The caller MUST have already navigated to the correct chat: the Enter
-        on the search result (navigate_to_chat) leaves the caret in that chat's
-        input box, where the paste goes.  With ``file_path`` the file is pasted
-        instead of ``text`` (a label for logs).
-        """
-        if not text:
-            logger.warning("send_message: empty text")
-            return False
-
-        if not self._validate_hwnd(hwnd):
-            logger.error(f"send_message: invalid HWND={hwnd}")
-            return False
-
-        if not self._foreground_matches(hwnd):
-            logger.warning(
-                "send_message: WeChat not foreground before send. "
-                "Attempting re-activation. %s",
-                self.get_foreground_info(),
-            )
-            if not self.activate(hwnd):
-                logger.error(
-                    "send_message: re-activation failed. %s",
-                    self.get_foreground_info(),
-                )
-                return False
-            # Re-validate HWND after activation (WeChat may have recreated it)
-            active = self._current_wechat_foreground_hwnd()
-            if active:
-                hwnd = self._adopt_foreground_hwnd(hwnd, "after send re-activation")
-
-        logger.info("Sending message: %d chars to HWND=%s (keyboard-only)", len(text), hwnd)
-
-        # Set clipboard and paste
+    def send_message(self, hwnd: int, text: str, file_path: str | None = None, *, guard=None):
+        """Never re-activate or adopt another HWND after the destination was checked."""
+        if not text or not guard or not self._validate_hwnd(hwnd) or not self._foreground_matches(hwnd):
+            return SendRefused(send_target.UNVERIFIED_TITLE)
         if file_path:
             if not self._clipboard_file(file_path, hwnd):
-                logger.error("send_message: could not put %s on the clipboard", file_path)
                 return False
         else:
             self._clipboard_text(text, hwnd)
         time.sleep(self.PASTE_DELAY)
-
+        refused = guard()
+        if refused is not None:
+            return refused
+        send_combo(0x11, 0x41)
         if not self._foreground_matches(hwnd):
-            logger.warning(
-                "send_message: foreground changed before paste; "
-                "re-activating. %s",
-                self.get_foreground_info(),
-            )
-            if not self.activate(hwnd):
-                logger.error(
-                    "send_message: re-activation before paste failed. %s",
-                    self.get_foreground_info(),
-                )
-                return False
-            active = self._current_wechat_foreground_hwnd()
-            if active:
-                hwnd = self._adopt_foreground_hwnd(hwnd, "after paste re-activation")
-
-        # Ctrl+A first, right before the paste and so in the box the paste goes
-        # into: WeChat keeps what a chat's input box holds while another chat is
-        # open, so a retry replaces its own earlier paste instead of adding to
-        # it, and a draft an operator half-typed in this chat is never sent
-        # along.  The same as in a chat's own window (_send_in_chat_window).
-        send_combo(0x11, 0x41)  # Ctrl+A
-        send_combo(0x11, 0x56)  # Ctrl+V
+            return SendRefused(send_target.UNVERIFIED_TITLE)
+        send_combo(0x11, 0x56)
         time.sleep(self.PASTE_SEND_DELAY + (self.FILE_PASTE_DELAY if file_path else 0))
-
-        hwnd = self._adopt_foreground_hwnd(hwnd, "after paste")
-        if not self._foreground_matches(hwnd):
-            logger.warning(
-                "send_message: foreground changed before Enter; "
-                "re-activating. %s",
-                self.get_foreground_info(),
-            )
-            if not self.activate(hwnd):
-                logger.error(
-                    "send_message: re-activation before Enter failed. %s",
-                    self.get_foreground_info(),
-                )
-                return False
-            active = self._current_wechat_foreground_hwnd()
-            if active:
-                hwnd = self._adopt_foreground_hwnd(hwnd, "after enter re-activation")
-
-        # Press Enter to send
-        press_key(0x0D)  # Enter
+        refused = guard()
+        if refused is not None:
+            return refused
+        press_key(0x0D)
         time.sleep(self.ENTER_SEND_DELAY)
-
-        logger.info("Message send action completed: %d chars", len(text))
         return True
 
     # ── Full send pipeline ────────────────────────────────────────
@@ -1080,9 +958,8 @@ class WeChatWindowController:
             group_name: Target group chat name.
             text: Message content.
             max_retries: Max retry attempts on failure.
-            check: ``check(hwnd)`` after the search opened a chat in the main window and before
-                anything is pasted: a ``SendRefused`` when the chat open is positively another one
-                (nothing is pasted, no retry; that is returned), None to go ahead.
+            check: Require a positive destination check on either type of window,
+                before pasting and again before Enter. A refusal ends all retries.
 
         Returns:
             True if successfully sent.
@@ -1127,13 +1004,13 @@ class WeChatWindowController:
                 self.invalidate_cache()
                 time.sleep(1.0)
 
-            # Quiet send: a group open in its own window needs no search.
-            chat_hwnd = self.find_chat_window(group_name) if self._session else None
+            search = getattr(check, "search", None)
+            if search and search.blocked:
+                return SendRefused(send_target.AMBIGUOUS_NAME)
+            # Same-name contacts require proof of their alias on the selected search row.
+            chat_hwnd = None if search and search.namesake else self.find_chat_window(group_name)
             if chat_hwnd:
-                if self._send_in_chat_window(chat_hwnd, group_name, text, file_path):
-                    return True
-                self._log_failure(group_name, text, "chat window send failed", chat_hwnd)
-                continue
+                return self._send_in_chat_window(chat_hwnd, group_name, text, file_path, check=check)
 
             hwnd = self.find_hwnd(force=(attempt > 0))
             if not hwnd:
@@ -1157,36 +1034,15 @@ class WeChatWindowController:
                 )
                 continue
 
-            nav_result = self.navigate_to_chat(hwnd, group_name)
-            if not nav_result:
-                self._log_failure(group_name, text, "navigation failed", hwnd)
-                continue
-            if type(nav_result) is int:
-                hwnd = nav_result
-            else:
-                hwnd = self._adopt_foreground_hwnd(hwnd, "after navigation")
-            last_hwnd = hwnd
-
-            # The search opens its first result: is that the chat?  Positively another one: nothing is
-            # pasted and the send ends here (searching again opens the same one).
-            refused = check(hwnd) if check is not None else None
-            if refused is not None:
-                self._log_failure(group_name, text, "another chat is open", hwnd)
+            try:
+                nav_result = self.navigate_to_chat(hwnd, group_name, search)
+                if isinstance(nav_result, SendRefused):
+                    return nav_result
+                if not nav_result or nav_result != hwnd:
+                    return SendRefused(send_target.UNVERIFIED_TITLE)
+                return self._send_verified(hwnd, group_name, text, file_path, check)
+            finally:
                 self._restore_window_state(state_to_restore, hwnd)
-                return refused
-
-            sent = (self.send_message(hwnd, text, file_path=file_path) if file_path
-                    else self.send_message(hwnd, text))
-            if not sent:
-                self._log_failure(group_name, text, "send failed", hwnd)
-                continue
-
-            logger.info(
-                f"send_to_chat SUCCESS: group='{group_name}' "
-                f"({len(text)} chars) HWND={hwnd}"
-            )
-            self._restore_window_state(state_to_restore, hwnd)
-            return True
 
         logger.error(
             f"send_to_chat FAILED after {max_retries} attempts: "
@@ -1223,7 +1079,7 @@ class WeChatWindowController:
         except Exception as e:
             logger.debug("Chat window scan failed: %s", e)
             return None
-        if not found:
+        if len(found) != 1:
             return None
         hwnd = found[0]
         self._chat_windows = {h for h in self._chat_windows if self._validate_hwnd(h)}
@@ -1245,39 +1101,21 @@ class WeChatWindowController:
                 logger.info("Quiet send: %r has no window of its own; replies go through the "
                             "search in the main window (open the chat in its own window to skip it)", name)
 
-    def _send_in_chat_window(self, hwnd: int, group_name: str, text: str,
-                             file_path: str | None = None) -> bool:
-        """Paste and send in a chat's own window: no tab switch, no search."""
-        _ensure_default_desktop()
+    def _send_verified(self, hwnd, name, text, file_path, check):
+        def guard():
+            return self._guard(hwnd, name, check)
+        refused = guard()
+        if refused is not None:
+            return refused
+        return self.send_message(hwnd, text, file_path=file_path, guard=guard)
+
+    def _send_in_chat_window(self, hwnd: int, group_name: str, text: str, file_path=None, check=None):
+        """A detached window still needs a positive header read before sending."""
         snapshot = self._capture_window_state(hwnd)
         try:
-            if not self._bring_forward(hwnd):
-                return False
-            if file_path:
-                if not self._clipboard_file(file_path, hwnd):
-                    logger.error("Could not put %s on the clipboard", file_path)
-                    return False
-            else:
-                self._clipboard_text(text, hwnd)
-            time.sleep(self.PASTE_DELAY)
-            if not self._foreground_matches(hwnd):
-                logger.warning("Chat window lost the foreground before paste. %s",
-                               self.get_foreground_info())
-                return False
-            # Ctrl+A first: a retry replaces its own earlier paste instead of
-            # adding to it, and a half-typed draft is never sent along.
-            send_combo(0x11, 0x41)  # Ctrl+A
-            send_combo(0x11, 0x56)  # Ctrl+V
-            time.sleep(self.PASTE_SEND_DELAY + (self.FILE_PASTE_DELAY if file_path else 0))
-            if not self._foreground_matches(hwnd) and not self._bring_forward(hwnd):
-                logger.error("Chat window lost the foreground before Enter. %s",
-                             self.get_foreground_info())
-                return False
-            press_key(0x0D)  # Enter
-            time.sleep(self.ENTER_SEND_DELAY)
-            logger.info("send_to_chat SUCCESS: group='%s' (%d chars) in its own window HWND=%s",
-                        group_name, len(text), hwnd)
-            return True
+            if not self._bring_forward(hwnd) or not self._verify_chat_title(hwnd, group_name):
+                return SendRefused(send_target.UNVERIFIED_TITLE)
+            return self._send_verified(hwnd, group_name, text, file_path, check)
         finally:
             self._restore_window_state(snapshot, hwnd)
 
@@ -1431,11 +1269,8 @@ class WeChatWindowController:
                 logger.warning("Vision capture skipped: cannot navigate to %r", group_name)
                 return ""
             time.sleep(0.25)
-            if not chat_hwnd:
-                hwnd = self._adopt_foreground_hwnd(hwnd, "vision capture")
-                if check is not None and check(hwnd) is not None:
-                    logger.warning("Vision capture skipped: the search opened another chat than %r", group_name)
-                    return ""
+            if self._guard(hwnd, group_name, check) is not None:
+                return ""
             left, top, right, bottom = win32gui.GetWindowRect(hwnd)
             width, height = right - left, bottom - top
             if width < MIN_WINDOW_WIDTH or height < MIN_WINDOW_HEIGHT:
@@ -1658,6 +1493,8 @@ class WeChatWindowController:
                     win32clipboard.CloseClipboard()
                 except Exception:
                     pass
+
+        raise RuntimeError("clipboard write failed")
 
     @staticmethod
     def _log_failure(group: str, text: str, reason: str,

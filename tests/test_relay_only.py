@@ -80,6 +80,8 @@ def test_the_bot_starts_and_runs_without_any_ai_setting(tmp_path, monkeypatch, r
     bot = Bot(config)
     monkeypatch.setattr(bot, "_create_wechat_backend", lambda store=None: backend)
     monkeypatch.setattr(bot_module.signal, "signal", lambda *a: None)
+    # Keep pytest’s logging handlers and levels intact for subsequent privacy assertions.
+    monkeypatch.setattr(bot_module, "setup_logging", lambda **kwargs: None)
     bot.run()
     assert backend.replies[0] is None                                    # the group mention: not answered
     assert backend.replies[1] and "#1" in backend.replies[1]             # the relay request: a receipt

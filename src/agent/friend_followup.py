@@ -48,14 +48,19 @@ def catalogue(payload):
             any("货盘" in str(f.get("path")) for f in payload.get("files") or []))
 
 
-def prior(db, ref):
+def prior(db, ref, name=""):
     """Called again inside filing's write transaction to catch concurrent/reworded sends."""
     rows = db.execute("SELECT state,payload,record FROM items WHERE kind='send' AND "
-                      "state IN ('proposed','approved','executing','unknown','done') AND instr(payload,?) "
+                      "state IN ('proposed','approved','executing','unknown','done','failed') AND instr(payload,?) "
                       "ORDER BY id DESC", (ref,))
     for state, raw, record in rows:
         payload = json.loads(raw)
         if payload.get("ref") == ref and catalogue(payload):
+            if state == "failed":
+                if (json.loads(record or "{}").get("target_refused")
+                        and (not name or name == payload.get("name"))):
+                    return "上次因微信目标未核实已拦截，已提醒店主，等读到新备注再办"
+                continue
             if state == "done" and json.loads(record).get("status") == "sent":
                 return "货盘已发过"
             return "已有货盘提议、定时或发送记录，需核对状态"
@@ -83,7 +88,7 @@ def prepare(book, ctx, page, look, settings):
         linked = None
     ctx.new_friend = True
     with book._mutex:
-        status = prior(book._db, ctx.focus)
+        status = prior(book._db, ctx.focus, (page.get("chat") or {}).get("name"))
     if sent(lines):
         status = "货盘已发过"
     elif any(line.get("who") not in ("me", "agent") and line.get("kind") == "text"

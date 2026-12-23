@@ -224,7 +224,7 @@ def test_a_picture_that_cannot_go_on_the_clipboard_is_not_pasted():
         patch("src.wechat.window_controller.send_combo") as combo,
         patch("src.wechat.window_controller.press_key") as press,
     ):
-        assert controller.send_message(1, "[file] a.gif", file_path="a.gif") is False
+        assert controller.send_message(1, "[file] a.gif", file_path="a.gif", guard=lambda: None) is False
     put.assert_called_once_with("a.gif", as_image=True, private=False)
     set_text.assert_not_called()
     combo.assert_not_called() and press.assert_not_called()
@@ -239,7 +239,8 @@ def test_wcdb_sends_the_sticker_under_the_window_lock(tmp_path):
     sent, held = [], []
     backend._send_and_confirm = lambda group, talker, text: sent.append(text) or True
 
-    def send_file(group, path):
+    def send_file(group, path, check=None):
+        assert callable(check)
         held.append(backend._window_lock.locked())
         sent.append((group, path))
         return True

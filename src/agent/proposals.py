@@ -224,6 +224,7 @@ class Step:
     lines: List[str]
     note: str
     state: str = ""            # the item's state after this step ("" when it did not get as far as the executor)
+    target_refused: bool = False
 
 
 def is_dy_channel(it):
@@ -401,7 +402,7 @@ class Proposals:
                     if friend_followup.catalogue(payload):
                         if ref != ctx.focus or payload.get("chat_kind") != "private":
                             raise ToolError("新好友货盘只能提议给当前私聊。")
-                        blocked = ctx.friend_hold or friend_followup.prior(self._db, ref)
+                        blocked = ctx.friend_hold or friend_followup.prior(self._db, ref, payload.get("name"))
                         if blocked:
                             raise ToolError(blocked + "，请勿重复发送。")
                         payload = dict(payload, friend_catalogue=True)
@@ -1055,4 +1056,5 @@ class Proposals:
             ref = str((item.get("payload") or {}).get("ref") or "")
             if ref:
                 self.stale_sends(ref, f"已由 #{item['bundle']} 发出更新的回复", before_bundle=item["bundle"])
-        return Step(n, title, out.state == "done", out.lines or [out.result], out.note, out.state)
+        return Step(n, title, out.state == "done", out.lines or [out.result], out.note, out.state,
+                    target_refused=bool(out.record and out.record.get("target_refused")))
