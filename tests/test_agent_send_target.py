@@ -10,10 +10,10 @@ from test_agent_delegation import d
 from test_agent_friend_followup import accepted, prepare
 from test_agent_send_gate import make
 from test_agent_wechat_send import w
-from test_quiet_send import CTRL, MAIN, OWN, rig
+from test_quiet_send import CTRL, MAIN, OWN, MainWindowScreen, rig
 from src.relay.agent_send import refusal
 from src.wechat import chat_chores, chat_screenshot, send_target, wcdb_backend as wcdb
-from src.wechat.send_target import read_title, search_rows
+from src.wechat.send_target import focused_search, read_title, search_rows
 from src.wechat.window_controller import SendRefused
 
 NAMES = ["LM迟早买手店", "抖音-小圈Lucia", "L"]
@@ -48,6 +48,8 @@ def desk(rig, tmp_path, monkeypatch):
     backend._title_reader = rig.read
     rig.rows = results(*NAMES)
     rig.clicked = []
+    # No visible focus border by default. Exercise the guarded exact-row fallback.
+    monkeypatch.setattr(send_target, "focused_search", lambda hwnd: None)
     monkeypatch.setattr(send_target, "search_rows", lambda hwnd: rig.rows)
     monkeypatch.setattr(chat_chores.ChatChores, "_click_row", lambda self, h, r, **kw: rig.clicked.append(r))
     return rig
@@ -433,3 +435,151 @@ def test_search_failures_only_log_the_stage(desk, monkeypatch, caplog, stage):
     assert refusal(result).startswith("AMBIGUOUS_NAME:")
     assert "stage=" + stage in caplog.text and ALIAS not in caplog.text + refusal(result)
     no_delivery(desk)
+
+
+def search_image(typed, scale=1, *, active=True, filled=False):
+    """Invented Qt field. No real screenshots, contact data or OCR results."""
+    from PIL import Image, ImageDraw
+    frame = Image.new("RGB", (1514 * scale, 1230 * scale), "#eeeeee")
+    draw = ImageDraw.Draw(frame)
+    box = tuple(c * scale for c in (62, 30, 324, 63))
+    green = "#07c160"
+    draw.rounded_rectangle(box, radius=6*scale, width=scale, outline=green if active else "#dddddd",
+                           fill=green if filled else "white")
+    if typed:
+        draw.rectangle(tuple(c * scale for c in (95, 40, 200, 52)), fill="black")
+    return frame
+
+
+@pytest.fixture
+def direct(desk, monkeypatch):
+    from src.wechat.ocr import win_ocr
+    desk.contacts[-1]["alias"] = ALIAS
+    desk.frames = Mock(side_effect=[search_image(False), search_image(True), search_image(False, active=False)])
+    monkeypatch.setattr(win_ocr, "print_window", desk.frames)
+    monkeypatch.setattr(send_target, "focused_search", focused_search)
+    desk.dropdown = Mock(side_effect=AssertionError("unique queries must skip the dropdown"))
+    monkeypatch.setattr(send_target, "search_rows", desk.dropdown)
+    return desk
+
+
+@pytest.mark.parametrize("scale", [1, 2])
+def test_only_focused_outline_is_a_search_box(scale):
+    assert send_target._search_outline(search_image(True, scale))
+    assert not send_target._search_outline(search_image(True, scale, active=False))
+    assert not send_target._search_outline(search_image(True, scale, filled=True))
+
+
+@pytest.mark.parametrize("name", ["L", "演示唯一长昵称"])
+def test_private_unique_alias_opens_without_dropdown_then_checks_title(direct, name, caplog):
+    direct.backend._chat_names[TARGET] = direct.backend._session_names[TARGET] = name
+    direct.contacts[-1]["nickname"] = direct.chats[0]["name"] = name
+    direct.titles = [name]
+    assert direct.backend.send_text(TARGET, "货盘") is True
+    assert direct.clip == [(ALIAS, True), ("货盘", True)]
+    assert not direct.clicked and not direct.dropdown.called and direct.read.call_count == 3
+    assert direct.keys.count(("key", 0x0D)) == 2 and ALIAS not in caplog.text
+
+
+@pytest.mark.parametrize("other", ["L (5)", "L店", "演示群 (3)", "", "L…"])
+def test_alias_search_may_open_a_group_or_wrong_contact_but_never_sends(direct, other):
+    direct.titles = [other]
+    result = direct.backend.send_text(TARGET, "货盘")
+    assert refusal(result).startswith("WRONG_CHAT:" if other else "UNVERIFIED_TITLE:")
+    assert direct.clip == [(ALIAS, True)] and not direct.dropdown.called
+    assert direct.keys.count(("key", 0x0D)) == 1  # search only
+    assert direct.keys.count(("combo", CTRL, 0x56)) == 1
+
+
+@pytest.mark.parametrize("title", ["唯一演示群 (3)", "唯一演示群", "唯一演示群分群 (4)"])
+def test_group_search_uses_full_name_and_still_checks_group_type(direct, title):
+    group, name = "example@chatroom", "唯一演示群"
+    direct.chats.append(dict(chat=group, name=name, kind="group"))
+    direct.backend._chat_names[group] = name
+    direct.backend._chat_is_group[group] = True
+    direct.titles = [title]
+    result = direct.backend.send_text(group, "货盘")
+    ok = title == "唯一演示群 (3)"
+    assert bool(result) == ok and not direct.dropdown.called and not direct.clicked
+    assert direct.clip[0][0] == name and len(direct.clip) == 1 + int(ok)
+    assert direct.keys.count(("key", 0x0D)) == 1 + int(ok)
+
+
+@pytest.mark.parametrize("reason", ["unchanged", "blur", "resize", "exception", "stuck"])
+def test_no_send_if_focus_or_opening_is_not_proven(direct, reason, caplog):
+    before, after = search_image(False), search_image(True)
+    second = {"unchanged": before, "blur": search_image(True, active=False), "resize": search_image(True, 2),
+              "exception": RuntimeError(ALIAS), "stuck": after}[reason]
+    direct.frames.side_effect = [before, second] + [after] * 4
+    assert not direct.backend.send_text(TARGET, "货盘")
+    assert direct.clip == [(ALIAS, True)] and not direct.dropdown.called and not direct.read.called
+    assert direct.keys.count(("key", 0x0D)) == int(reason == "stuck")
+    assert ALIAS not in caplog.text
+
+
+def test_duplicate_or_ambiguous_search_is_not_direct(desk):
+    desk.contacts[-1]["alias"] = ALIAS
+    desk.contacts[0]["remark"] = "L"
+    assert not desk.backend._open_chat_check(TARGET, "L").search.direct
+    desk.contacts[0].pop("remark")
+    desk.contacts[0]["alias"] = ALIAS.upper()
+    assert not desk.backend._open_chat_check(TARGET, "L").search.direct
+    desk.contacts[0].pop("alias")
+    desk.chats.append(dict(chat="other@chatroom", name="合作群一号"))
+    assert not desk.backend._open_chat_check("team@chatroom", "合作群").search.direct
+    assert desk.backend._open_chat_check("team@chatroom", "合作群一号").search.blocked
+    desk.backend.recent_chats.return_value = None
+    assert not desk.backend._open_chat_check(TARGET, "L").search.direct
+
+
+def test_lost_focus_before_navigation_enter(direct):
+    def capture(hwnd):
+        if direct.frames.call_count == 2:
+            direct.desktop.foreground = 777
+        return search_image(direct.frames.call_count == 2)
+    direct.frames.side_effect = capture
+    assert not direct.backend.send_text(TARGET, "货盘")
+    no_delivery(direct)
+
+
+@pytest.mark.parametrize("opened", ["L", "L买手店", "包含该好友的群 (3)"])
+def test_separate_search_and_send_enters(direct, monkeypatch, opened):
+    from src.wechat import window_controller as wc
+    screen = MainWindowScreen(direct, chats=[opened])
+    screen.boxes[opened] = "未发送的原草稿"
+    before = search_image(False)
+    filled = search_image(True)
+    closed = search_image(False, active=False)
+    direct.frames.side_effect = lambda h: (filled if screen.search else before) if screen.focus == "search" else closed
+    direct.backend._title_reader = lambda h: screen.chat
+    monkeypatch.setattr(wc, "send_combo", screen.combo)
+
+    def press(vk):
+        if screen.focus == "search":
+            assert screen.search == ALIAS
+            screen.search = opened  # mock WeChat's alias lookup returning the candidate
+        screen.press(vk)
+
+    monkeypatch.setattr(wc, "press_key", press)
+    result = direct.backend.send_text(TARGET, "货盘")
+    assert not direct.dropdown.called
+    if opened == "L":
+        assert result is True and screen.sent == [("L", "货盘")]
+    else:
+        assert refusal(result).startswith("WRONG_CHAT:")
+        assert not screen.sent and screen.boxes[opened] == "未发送的原草稿"
+
+
+def test_slow_open_waits_without_another_navigation_enter(direct):
+    filled = search_image(True)
+    direct.frames.side_effect = [search_image(False), filled, filled, filled, search_image(False, active=False)]
+    assert direct.backend.send_text(TARGET, "货盘") is True
+    assert direct.keys.count(("key", 0x0D)) == 2 and not direct.dropdown.called
+
+
+@pytest.mark.parametrize("titles", [["L", "另一人"], ["L", "L", "另一人"]])
+def test_direct_open_rechecks_before_paste_and_send_enter(direct, titles):
+    direct.titles = list(titles)
+    assert refusal(direct.backend.send_text(TARGET, "货盘")).startswith("WRONG_CHAT:")
+    assert direct.keys.count(("key", 0x0D)) == 1
+    assert direct.keys.count(("combo", CTRL, 0x56)) == len(titles) - 1

@@ -24,13 +24,14 @@ class Search:
     ambiguous: bool = True
     namesake: bool = False
     changed: bool = False
+    direct: bool = False
 
     @property
     def blocked(self):
         return self.changed or (self.namesake and not self.alias)
 
 
-def plan(talker, name, group, known, contacts):
+def plan(talker, name, group, known, contacts, *, complete=False):
     """Include nicknames as well as remarks. Never return a raw contact record."""
     aliases, owners = set(), {}
     for row in contacts or ():
@@ -48,13 +49,64 @@ def plan(talker, name, group, known, contacts):
     want = key(name).casefold()
     others = {key(n).casefold() for who, n in known if who != talker and n}
     same = want in others
-    ambiguous = len(want) <= 3 or any(want in other for other in others)
+    contained = any(want in other for other in others)
+    ambiguous = len(want) <= 3 or contained
     alias = next(iter(aliases)) if len(aliases) == 1 else ""
-    if (group or not ambiguous or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{5,19}", alias)
+    if (group or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{5,19}", alias)
             or alias.casefold().startswith("wxid_") or owners.get(alias.casefold()) != {talker}
             or alias.casefold() in others):
         alias = ""
-    return Search(group, alias, ambiguous, same)
+    # A search may include groups containing this contact. The result is only
+    # navigation: the sending guard must still prove the chat type and title.
+    unique_group = group and talker.endswith("@chatroom") and name != talker and not contained
+    direct = bool(complete and want and not same and (alias or unique_group)
+                  and not any(c in name for c in "\r\n\0"))
+    return Search(group, alias, ambiguous, same, direct=direct)
+
+
+def _search_outline(image):
+    """Locate the focused WeChat search field, without reading the list or its text."""
+    from PIL import ImageChops
+    width, height = image.size
+    crop = image.crop((0, 0, int(width * 0.48), int(height * 0.2))).convert("RGB")
+    red, green, blue = crop.split()
+    mask = ImageChops.multiply(ImageChops.subtract(green, red).point(lambda v: 255 if v >= 60 else 0),
+                               ImageChops.subtract(green, blue).point(lambda v: 255 if v >= 40 else 0))
+    pixels = mask.tobytes()
+    lines = []
+    for y in range(crop.height):
+        for span in re.finditer(b"\xff{80,}", pixels[y * crop.width:(y + 1) * crop.width]):
+            x, end = span.span()
+            if 0 < x < width * 0.2 and end < crop.width:
+                lines.append((y, x, end))
+
+    def vertical(lo, hi, top, bottom):
+        return any(all(mask.getpixel((i, j)) for j in range(top, bottom)) for i in range(lo, hi))
+
+    # Thin rounded rectangle: both long edges and both sides, not a solid button.
+    for top, x, end in lines:
+        for bottom, left, right in lines:
+            h = bottom - top
+            if not (16 <= h <= 120 and 3 * h <= end - x <= 20 * h and abs(x - left) <= 3 and abs(end - right) <= 3):
+                continue
+            y0, y1 = top + h // 4, bottom - h // 4
+            if (vertical(max(0, x - h // 2), x + 2, y0, y1)
+                    and vertical(end - 2, min(end + h // 2, crop.width), y0, y1)
+                    and not mask.crop((x + 4, top + 3, end - 4, bottom - 3)).getbbox()):
+                return (x, top, end, bottom)
+    return None
+
+
+def focused_search(hwnd):
+    """In-memory field bounds and contents for a before/after comparison, never logged."""
+    from .ocr.win_ocr import print_window
+    image = print_window(hwnd)
+    box = _search_outline(image)
+    if not box:
+        return None
+    x, y, end, bottom = box
+    inset = (bottom - y) // 2
+    return (image.size, box), image.crop((x + inset, y + 2, end - inset, bottom - 2)).tobytes()
 
 
 def title_verdict(title, name, others, is_group, private=frozenset()):

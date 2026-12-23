@@ -850,7 +850,7 @@ class WeChatWindowController:
         return False
 
     def navigate_to_chat(self, hwnd: int, group_name: str, search=None):
-        """Select exactly one result in the intended section. Never hit Enter in search."""
+        """Open a candidate by unique query or exact row. Never send until the title guard passes."""
         search = search or send_target.Search()
         if search.blocked:
             return SendRefused(send_target.AMBIGUOUS_NAME)
@@ -866,6 +866,8 @@ class WeChatWindowController:
                 return SendRefused(send_target.UNVERIFIED_TITLE)
             send_combo(0x11, 0x41)
             time.sleep(self.PASTE_DELAY)
+            stage = "search_focus"
+            field = send_target.focused_search(hwnd) if search.direct else None
             if search.alias and not self._session:
                 self._set_clipboard(search.alias, private=True)
             else:
@@ -874,21 +876,43 @@ class WeChatWindowController:
             if not self._foreground_matches(hwnd):
                 return SendRefused(send_target.UNVERIFIED_TITLE)
             send_combo(0x11, 0x56)
-            time.sleep(self.SEARCH_POPULATE_DELAY)
-            # Re-read before selection: async search can reorder results.
-            stage = "read"
-            row = send_target.exact_row(send_target.search_rows(hwnd), group_name, search)
-            if not row or not self._foreground_matches(hwnd):
-                return SendRefused(send_target.AMBIGUOUS_NAME)
-            stage = "recheck"
-            again = send_target.exact_row(send_target.search_rows(hwnd), group_name, search)
-            if not again or any(row[k] != again[k] for k in ("x0", "x1", "y0", "y1")) or not self._foreground_matches(hwnd):
-                logger.warning("WeChat search refused: result or focus changed")
-                return SendRefused(send_target.AMBIGUOUS_NAME)
-            stage = "select"
-            from .chat_chores import ChatChores
-            ChatChores(window_controller=self)._click_row(hwnd, again, exact=True)
-            time.sleep(self.SELECT_RESULT_DELAY)
+            # The direct path has no time spent doing dropdown OCR. Allow the
+            # Contacts list to populate before using its focused selection.
+            time.sleep(2 * self.SEARCH_POPULATE_DELAY if field else self.SEARCH_POPULATE_DELAY)
+            if field is not None:
+                current = send_target.focused_search(hwnd)
+                if (not current or current[0] != field[0] or current[1] == field[1]
+                        or not self._validate_hwnd(hwnd) or not self._foreground_matches(hwnd)):
+                    logger.warning("WeChat search refused: field unchanged or lost focus")
+                    return SendRefused(send_target.UNVERIFIED_TITLE)
+                # This Enter opens a candidate from the focused Contacts search.
+                # The only Enter that sends content is guarded in send_message.
+                press_key(0x0D)
+                stage = "search_close"
+                for _ in range(4):
+                    time.sleep(self.SELECT_RESULT_DELAY)
+                    if not self._validate_hwnd(hwnd) or not self._foreground_matches(hwnd):
+                        return SendRefused(send_target.UNVERIFIED_TITLE)
+                    if send_target.focused_search(hwnd) is None:
+                        break
+                else:
+                    logger.warning("WeChat search refused: search did not close safely")
+                    return SendRefused(send_target.UNVERIFIED_TITLE)
+            else:
+                # Re-read before selection: async search can reorder results.
+                stage = "read"
+                row = send_target.exact_row(send_target.search_rows(hwnd), group_name, search)
+                if not row or not self._foreground_matches(hwnd):
+                    return SendRefused(send_target.AMBIGUOUS_NAME)
+                stage = "recheck"
+                again = send_target.exact_row(send_target.search_rows(hwnd), group_name, search)
+                if not again or any(row[k] != again[k] for k in ("x0", "x1", "y0", "y1")) or not self._foreground_matches(hwnd):
+                    logger.warning("WeChat search refused: result or focus changed")
+                    return SendRefused(send_target.AMBIGUOUS_NAME)
+                stage = "select"
+                from .chat_chores import ChatChores
+                ChatChores(window_controller=self)._click_row(hwnd, again, exact=True)
+                time.sleep(self.SELECT_RESULT_DELAY)
             if not self._validate_hwnd(hwnd) or not self._foreground_matches(hwnd):
                 return SendRefused(send_target.UNVERIFIED_TITLE)
             return hwnd

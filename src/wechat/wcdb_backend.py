@@ -1412,11 +1412,12 @@ class WcdbBackend(AbstractWeChatBackend):
         except Exception:
             contacts = None
         group = self._chat_is_group.get(talker, talker.endswith("@chatroom"))
-        search = send_target.plan(talker, name, group, known, contacts)
+        complete = chats is not None and bool(contacts)
+        search = send_target.plan(talker, name, group, known, contacts, complete=complete)
         if any(row.get("chat") == talker and row.get("name") and send_target.key(row["name"]) != send_target.key(name)
                for row in chats or ()):
             search = send_target.Search(group, changed=True)
-        return search, {n for t, n in known if t != talker}, chats is not None and bool(contacts)
+        return search, {n for t, n in known if t != talker}, complete
 
     # ── OCR fallback ─────────────────────────────────────────────────
 
