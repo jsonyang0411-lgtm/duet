@@ -2,6 +2,8 @@
 
     "agent": {
       "provider": {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "…", "model": "deepseek-flash",
+                   "image_cache": true, "image_cache_max": 64, "image_cache_bytes": 33554432,
+                   "keepalive": true, "keepalive_max": 4, "keepalive_idle_sec": 45,
                    "vision": true, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000,
                    "thinking_budget": 0, "temperature": null, "prompt_cache": true, "background_thinking": "",
                    "rate_backoff_sec": [2, 6, 15], "rate_backoff_cap_sec": 30, "stream": true, "stream_idle_sec": 60},
@@ -166,6 +168,8 @@ WORK_FOLDERS = ("图片", "寄样单", "对图单", "outbox")
 
 PROTOCOLS = ("openai", "anthropic")
 DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "", "model": "deepseek-flash",
+                    "image_cache": True, "image_cache_max": 64, "image_cache_bytes": 32 << 20,
+                    "keepalive": True, "keepalive_max": 4, "keepalive_idle_sec": 45,
                     "vision": True, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000,
                     # P8.5: 0 = no budget named; None = each protocol's own temperature; "" = the looks think as ``thinking`` says
                     "thinking_budget": 0, "temperature": None, "prompt_cache": True, "background_thinking": "",
@@ -402,6 +406,12 @@ def provider_of(config: Dict[str, Any]) -> Dict[str, Any]:
         raise SettingsError("config.json 的 agent.provider.base_url 要以 https:// 开头（本机测试用的 http:// 只能是 127.0.0.1 或 localhost）")
     if out["proxy"] not in ("none", "env"):
         raise SettingsError("config.json 的 agent.provider.proxy 只能是 none（直连）或 env（走系统代理）")
+    for name in ("image_cache", "keepalive"):
+        if not isinstance(out[name], bool):
+            raise SettingsError(f"config.json 的 agent.provider.{name} 要是 true 或 false")
+    for name in ("image_cache_max", "image_cache_bytes", "keepalive_max", "keepalive_idle_sec"):
+        if type(out[name]) is not int or not 1 <= out[name] <= DEFAULT_PROVIDER[name]:
+            raise SettingsError(f"config.json 的 agent.provider.{name} 要是 1 到 {DEFAULT_PROVIDER[name]} 的整数")
     if out["thinking"] not in THINKING_LEVELS:
         raise SettingsError("config.json 的 agent.provider.thinking 只能是 default（让模型自己想）、low（少想一点）或 off（不想，快一点）")
     out["timeout_sec"] = _int(out["timeout_sec"], 120, 5, 900, "provider.timeout_sec")

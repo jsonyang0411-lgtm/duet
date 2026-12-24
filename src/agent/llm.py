@@ -60,6 +60,7 @@ exception text.  Standard library only (Pillow is used for pictures when it is i
 from __future__ import annotations
 
 import base64
+import hashlib
 import http.client
 import io
 import json
@@ -69,12 +70,16 @@ import socket
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from . import live_status
+from .settings import DEFAULT_PROVIDER
 
 ANSWER_MAX = 8 << 20            # bytes of an answer read at most
 IMAGE_SIDE = 1568               # longest side sent, px
@@ -172,8 +177,51 @@ def _shrink(lib, raw: bytes) -> Optional[Tuple[str, bytes]]:
         return None
 
 
+class _ImageCache:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.entries = OrderedDict()
+        self.size = 0
+
+    def _trim(self, provider):
+        count = provider.get("image_cache_max", DEFAULT_PROVIDER["image_cache_max"])
+        limit = provider.get("image_cache_bytes", DEFAULT_PROVIDER["image_cache_bytes"])
+        while len(self.entries) > count or self.size > limit:
+            self.size -= self.entries.popitem(last=False)[1][2]
+
+    def get(self, key, digest, provider):
+        with self.lock:
+            self._trim(provider)
+            entry = self.entries.get(key)
+            if entry is not None and entry[0] == digest:
+                self.entries.move_to_end(key)
+                return entry[1]
+        return None
+
+    def put(self, key, digest, result, provider):
+        # Both strings are ASCII. Count the digest as well as the encoded data.
+        size = len(digest) + len(result[0]) + len(result[1])
+        if size > provider.get("image_cache_bytes", DEFAULT_PROVIDER["image_cache_bytes"]):
+            return
+        with self.lock:
+            old = self.entries.pop(key, None)
+            if old is not None:
+                self.size -= old[2]
+            self.entries[key] = digest, result, size
+            self.size += size
+            self._trim(provider)
+
+
+_IMAGES = _ImageCache()
+
+
 def encode_image(path: Any, vision: bool = True) -> Union[Tuple[str, str], str]:
     """``(media type, base64 text)`` of a picture file, or a Chinese sentence saying why the model gets none."""
+    return _encode_image(path, vision, DEFAULT_PROVIDER)
+
+
+def _encode_image(path: Any, vision: bool, provider: dict) -> Union[Tuple[str, str], str]:
+    cache = provider.get("image_cache", True)
     name = Path(str(path)).name
 
     def sentence(why: str) -> str:
@@ -182,10 +230,21 @@ def encode_image(path: Any, vision: bool = True) -> Union[Tuple[str, str], str]:
     if not vision:
         return sentence("这个模型看不了图片")
     try:
-        if os.path.getsize(path) > IMAGE_READ_MAX:
+        stamp = os.stat(path)
+        if stamp.st_size > IMAGE_READ_MAX:
             return sentence("文件太大")
         with open(path, "rb") as f:
-            raw = f.read()
+            raw = f.read(IMAGE_READ_MAX + 1)
+        if len(raw) > IMAGE_READ_MAX:
+            return sentence("文件太大")
+        if cache:
+            key = (os.path.realpath(str(path)), stamp.st_mtime_ns, stamp.st_size, bool(vision), IMAGE_SIDE, IMAGE_MAX_BYTES)
+            # A copy can preserve mtime and byte length, even for different pixels. Authenticate
+            # the hit against the very bytes to be encoded; never hold the lock across I/O or Pillow.
+            digest = hashlib.sha256(raw).digest()
+            hit = _IMAGES.get(key, digest, provider)
+            if hit is not None:
+                return hit
     except OSError:
         return sentence("文件打不开")
     mime = _sniff(raw)
@@ -197,7 +256,10 @@ def encode_image(path: Any, vision: bool = True) -> Union[Tuple[str, str], str]:
         mime, raw = shrunk
     if len(raw) > IMAGE_MAX_BYTES:
         return sentence("超过 5 MB" + ("" if lib else "，又没有装图片库，缩不了"))
-    return mime, base64.b64encode(raw).decode("ascii")
+    result = mime, base64.b64encode(raw).decode("ascii")
+    if cache:
+        _IMAGES.put(key, digest, result, provider)
+    return result
 
 
 # ── the neutral message format → each protocol ─────────────────────────────────────────────────────────────────
@@ -236,9 +298,9 @@ def _neutral(text: str, calls: List[Dict[str, Any]], extra: Dict[str, Any], stop
     return message
 
 
-def _to_openai(system: str, messages: List[Dict[str, Any]], vision: bool) -> List[Dict[str, Any]]:
+def _to_openai(system: str, messages: List[Dict[str, Any]], vision: bool, provider: dict = DEFAULT_PROVIDER) -> List[Dict[str, Any]]:
     def image(path: Any) -> Dict[str, Any]:
-        got = encode_image(path, vision)
+        got = _encode_image(path, vision, provider)
         if isinstance(got, str):
             return {"type": "text", "text": got}
         return {"type": "image_url", "image_url": {"url": f"data:{got[0]};base64,{got[1]}"}}
@@ -286,9 +348,9 @@ def _to_openai(system: str, messages: List[Dict[str, Any]], vision: bool) -> Lis
     return merged
 
 
-def _to_anthropic(messages: List[Dict[str, Any]], vision: bool) -> List[Dict[str, Any]]:
+def _to_anthropic(messages: List[Dict[str, Any]], vision: bool, provider: dict = DEFAULT_PROVIDER) -> List[Dict[str, Any]]:
     def image(path: Any) -> Dict[str, Any]:
-        got = encode_image(path, vision)
+        got = _encode_image(path, vision, provider)
         if isinstance(got, str):
             return {"type": "text", "text": got}
         return {"type": "image", "source": {"type": "base64", "media_type": got[0], "data": got[1]}}
@@ -617,6 +679,108 @@ def _socket_of(answer: Any) -> Any:
     return sock if callable(getattr(sock, "settimeout", None)) else None
 
 
+class _ConnectionPool:
+    """Idle only. A socket is checked out to one request, including its entire response body."""
+
+    def __init__(self):
+        self.lock = threading.Condition()
+        self.idle = {}
+        self.reaping = False
+
+    def take(self, origin, ttl):
+        with self.lock:
+            group = self.idle.get(origin)
+            while group:
+                start, deadline, conn = group.pop()
+                if min(deadline, start + ttl) > time.monotonic() and conn.sock is not None:
+                    return conn
+                conn.close()
+        return None
+
+    def put(self, origin, conn, ttl, limit):
+        with self.lock:
+            group = self.idle.setdefault(origin, [])
+            now = time.monotonic()
+            group.append((now, now + ttl, conn))
+            while len(group) > limit:
+                group.pop(0)[2].close()
+            if not self.reaping:
+                self.reaping = True
+                threading.Thread(target=self._reap, name="llm-keepalive", daemon=True).start()
+            self.lock.notify()
+
+    def _reap(self):
+        # One sleeper across all origins. A shorter configured TTL may wake it early.
+        with self.lock:
+            while self.idle:
+                now = time.monotonic()
+                for origin, group in list(self.idle.items()):
+                    for item in group[:]:
+                        if item[1] <= now:
+                            group.remove(item)
+                            item[2].close()
+                    if not group:
+                        del self.idle[origin]
+                if self.idle:
+                    deadline = min(item[1] for group in self.idle.values() for item in group)
+                    self.lock.wait(max(0, deadline - now))
+            self.reaping = False
+
+
+_POOL = _ConnectionPool()
+
+
+class _DirectResponse(http.client.HTTPResponse):
+    """Only a failure BEFORE receiving the status line can retry a reused socket."""
+
+    def begin(self):
+        try:
+            super().begin()
+        except (BrokenPipeError, ConnectionResetError) as exc:
+            if isinstance(self.status, int):
+                raise http.client.HTTPException("interrupted response headers") from exc
+            raise
+
+
+@contextmanager
+def _direct(request, timeout, provider):
+    url = urllib.parse.urlsplit(request.full_url)
+    tls = url.scheme == "https"
+    origin = url.scheme, url.hostname, url.port or (443 if tls else 80)
+    cls = http.client.HTTPSConnection if tls else http.client.HTTPConnection
+    ttl = provider.get("keepalive_idle_sec", DEFAULT_PROVIDER["keepalive_idle_sec"])
+    limit = provider.get("keepalive_max", DEFAULT_PROVIDER["keepalive_max"])
+    conn = _POOL.take(origin, ttl)
+    try:
+        while True:
+            reused = conn is not None
+            if not reused:
+                conn = cls(origin[1], origin[2], timeout=timeout)
+                conn.response_class = _DirectResponse
+            try:
+                if reused:
+                    conn.timeout = timeout
+                    conn.sock.settimeout(timeout)   # a previous stream may have changed this
+                conn.request("POST", request.selector or "/", request.data, dict(request.header_items()))
+                answer = conn.getresponse()
+                break
+            except (http.client.BadStatusLine, BrokenPipeError, ConnectionResetError):
+                # BadStatusLine also covers RemoteDisconnected. Never replay a fresh request here.
+                if not reused:
+                    raise
+                conn.close()
+                conn = None
+        with answer:
+            yield answer
+            drained = answer.isclosed() and answer.length in (None, 0) and not answer.will_close
+        if drained and conn.sock is not None:
+            _POOL.put(origin, conn, ttl, limit)
+            conn = None
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 # ── the client ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 class Client:
@@ -813,7 +977,10 @@ class Client:
                 built.take(event)
 
         try:
-            while not built.done:
+            # With HTTP/1.1 chunked transfer the final SSE event precedes the framing
+            # terminator. Consume it too, under the same idle and response size limits.
+            drain = raw is None and isinstance(answer, _DirectResponse) and not answer.will_close
+            while not built.done or drain:
                 chunk = read()
                 if not chunk:
                     break
@@ -827,6 +994,8 @@ class Client:
             raise ModelError("timeout", f"模型的流式答复停了 {idle:g} 秒没有新内容。")
         except (OSError, http.client.HTTPException) as e:   # (a dropped connection, a chunk cut off)
             raise ModelError("network", f"跟模型的连接断了（流式答复中途，{type(e).__name__}）。")
+        if isinstance(answer, _DirectResponse) and not built.done:
+            answer.will_close = True     # finish_reason alone is readable, but never reusable
         if not built.whole:
             raise ModelError("network", "模型的流式答复中途断了（没有收到结尾）。")
         return built.answer()
@@ -838,27 +1007,29 @@ class Client:
                                          headers={**headers, "Content-Type": "application/json",
                                                   "Accept": "text/event-stream" if streaming else "application/json",
                                                   "User-Agent": "webot-agent/1"})
-        opener = urllib.request.build_opener() if self.provider.get("proxy") == "env" \
-            else urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
-            with opener.open(request, timeout=timeout) as answer:
-                content_type = answer.headers.get_content_type() if answer.headers is not None else ""
-                if content_type == "text/event-stream":   # (asked for or not: read as what it is)
-                    return self._read_stream(answer, self.provider.get("protocol") == "anthropic")
-                raw = answer.read(ANSWER_MAX + 1)   # a server that does not stream answers JSON: read as before
+            if self.provider.get("proxy") != "env" and self.provider.get("keepalive", True) and request.type in ("http", "https"):
+                response = _direct(request, timeout, self.provider)
+            else:
+                opener = urllib.request.build_opener() if self.provider.get("proxy") == "env" \
+                    else urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                response = opener.open(request, timeout=timeout)
+            with response as answer:
+                if not 200 <= answer.status < 300:
+                    raise self._http_failure(answer, key)
+                data = self._read_answer(answer, streaming)
+                if isinstance(answer, _DirectResponse) and answer.length:
+                    raise ModelError("network", "模型的答复中途断了。")
+                return data
+        except ModelError as e:
+            # A gateway can echo credentials inside an SSE error, too.
+            if key and (key in e.text or key in e.detail):
+                raise ModelError(e.kind, e.text.replace(key, "***"), e.detail.replace(key, "***"),
+                                 e.status, e.retry_after) from None
+            raise
         except urllib.error.HTTPError as e:
-            try:
-                detail = e.read(2000).decode("utf-8", "replace")
-            except Exception:
-                detail = ""
-            retry_after = 0.0
-            try:
-                retry_after = float(e.headers.get("Retry-After") or 0)
-            except (ValueError, TypeError, AttributeError):
-                pass
-            status = e.code
-            e.close()
-            raise self._http_error(status, detail, key, retry_after)
+            with e:
+                raise self._http_failure(e, key)
         except urllib.error.URLError as e:
             if isinstance(e.reason, (socket.timeout, TimeoutError)):
                 raise ModelError("timeout", f"等了 {int(timeout)} 秒，模型没有答复。")
@@ -867,17 +1038,34 @@ class Client:
             raise ModelError("timeout", f"等了 {int(timeout)} 秒，模型没有答复。")
         except (OSError, http.client.HTTPException) as e:   # (a dropped connection, an answer cut off)
             raise ModelError("network", f"跟模型的连接断了（{type(e).__name__}）。")
+
+    def _read_answer(self, answer, streaming: bool) -> Dict[str, Any]:
+        content_type = answer.headers.get_content_type() if answer.headers is not None else ""
+        if content_type == "text/event-stream":
+            return self._read_stream(answer, self.provider.get("protocol") == "anthropic")
+        raw = answer.read(ANSWER_MAX + 1)
         if len(raw) > ANSWER_MAX:
             raise ModelError("bad_answer", "模型的答复太长，没有读。")
         try:
             data = json.loads(raw.decode("utf-8"))
         except ValueError:
             if streaming and _looks_like_events(raw):   # a gateway that streams under another Content-Type
-                return self._read_stream(None, self.provider.get("protocol") == "anthropic", raw)
+                return self._read_stream(answer, self.provider.get("protocol") == "anthropic", raw)
             raise ModelError("bad_answer", "模型的答复读不懂（不是完整的 JSON，可能被截断了）。")
         if not isinstance(data, dict):
             raise ModelError("bad_answer", "模型的答复读不懂。")
         return data
+
+    def _http_failure(self, answer, key: str) -> ModelError:
+        try:
+            detail = answer.read(2000).decode("utf-8", "replace")
+        except Exception:
+            detail = ""
+        try:
+            retry_after = float(answer.headers.get("Retry-After") or 0)
+        except (ValueError, TypeError, AttributeError):
+            retry_after = 0.0
+        return self._http_error(answer.code, detail, key, retry_after)
 
     @staticmethod
     def _http_error(status: int, text: str, key: str, retry_after: float) -> ModelError:
@@ -901,7 +1089,8 @@ class Client:
         no common word for "a little").  ``temperature`` is 0 unless the provider names another."""
         p = self.provider
         off = self._off() if off is None else off
-        body: Dict[str, Any] = {"model": p["model"], "messages": _to_openai(system, messages, bool(p.get("vision", True))),
+        body: Dict[str, Any] = {"model": p["model"],
+                                "messages": _to_openai(system, messages, bool(p.get("vision", True)), p),
                                 "max_tokens": p["max_tokens"]}
         if tools:
             body["tools"] = [{"type": "function", "function": {"name": t.name, "description": t.about, "parameters": t.schema}}
@@ -954,7 +1143,7 @@ class Client:
         p = self.provider
         off = self._off() if off is None else off
         body: Dict[str, Any] = {"model": p["model"], "max_tokens": p["max_tokens"], "system": system,
-                                "messages": _to_anthropic(messages, bool(p.get("vision", True)))}
+                                "messages": _to_anthropic(messages, bool(p.get("vision", True)), p)}
         if tools:
             body["tools"] = [{"name": t.name, "description": t.about, "input_schema": t.schema} for t in tools]
             if tool_choice == "none":
