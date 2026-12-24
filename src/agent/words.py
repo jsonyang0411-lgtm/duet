@@ -133,4 +133,4 @@ def public_courier(text: str) -> str:
         return "中通" if m[0].startswith("中通") else "顺丰"
 
     return re.sub(r"https?://[^\s「」<>]+|顺丰(?:速运[ _-]*电商|电商|配送|速运|快递)|"
-                  r"(?<![A-Za-z0-9.])SF\.DIANSHNAG(?![A-Za-z0-9])|中通快递", replace, text, flags=re.I)
+                  r"(?<![A-Za-z0-9.])SF\.DIANSHNAG(?![A-Za-z0-9])|中通(?:快递|速递)", replace, text, flags=re.I)

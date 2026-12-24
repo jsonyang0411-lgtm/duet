@@ -1,13 +1,14 @@
 """Simulated ERP notices through the real proposal and approval paths."""
 import pytest
 
-from src.agent import ships
+from src.agent import ships, words
 from test_agent_autonomy import NIGHT
 from test_agent_daily import enable
 from test_agent_delegation import d
 from test_agent_p10_ships_fast import GROUP, HER, NO2, items, link_her, sent
 
 ONE, TWO = "SF0000000011", "SF0000000022"
+ZTO = "73000000000001"
 
 
 def parcels():
@@ -19,6 +20,42 @@ def dispatch(d, batch):
     d.w._ships_polled(batch, "")
     d.w._ships_dispatch()
     assert not d.w.state["ships_pending"]
+
+
+@pytest.mark.parametrize("ref,hats,expected", [
+    (GROUP, None, f"老师，快递单号出来了：中通 {ZTO}"),
+    (GROUP, (2, 1, 1), f"老师，是分批发出的哈～这次发出的是：中通 {ZTO}，还剩 1 顶在安排～"),
+    (HER, (2, 1, 1), f"老师，是分批发出的哈～这次发出的是：中通 {ZTO}，其余的仓库在安排～"),
+], ids=["full", "split", "private"])
+def test_daily_zto_express_notice(d, ref, hats, expected):
+    link_her(d, ref)
+    enable(d)
+    dispatch(d, [sent(("中通速递", ZTO), hats=hats)])
+    item, = items(d)
+    assert item["payload"]["verified_waybill"] and item["state"] == "done"
+    assert d.relay.sends_to(ref) == [expected]
+
+
+def test_zto_aliases_share_one_waybill_in_digest(d):
+    link_her(d, GROUP)
+    enable(d)
+    dispatch(d, [sent(("中通速递", ZTO)), dict(sent(("ZTO", ZTO), ("SF", TWO)), order_no=NO2)])
+    assert d.relay.sends_to(GROUP) == [f"老师，这次寄出的快递单号发您啦～\n中通 {ZTO}\n顺丰 {TWO}"]
+
+
+@pytest.mark.parametrize("carrier,automatic", [("中通速递", False), ("中通速递专线", True)])
+def test_zto_still_requires_daily_grant_and_known_carrier(d, carrier, automatic):
+    link_her(d, GROUP)
+    if automatic:
+        enable(d)
+    dispatch(d, [sent((carrier, ZTO))])
+    item, = items(d)
+    assert item["state"] == "proposed" and not d.relay.sends_to(GROUP)
+
+
+def test_zto_previews_keep_urls_intact():
+    url = "https://example.org/中通速递"
+    assert words.public_courier(f"中通速递 {ZTO} {url}") == f"中通 {ZTO} {url}"
 
 
 @pytest.mark.parametrize("ref", [GROUP, HER])
