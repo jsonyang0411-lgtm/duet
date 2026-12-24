@@ -31,6 +31,7 @@
       "ship_candidate_groups": 2,      # a parcel whose creator has no dossier: this many chats of the most recently active
       "ship_candidate_recent": 50,     # ``ship_candidate_recent`` whose names look like her nickname go to the operator (0 = none)
       "auto_name_group": true,        # uniquely linked, unnamed WeChat groups only
+      "delegation_write_receipt": "compact",  # realtime_writes: one alert for confirmed background writes under an owner grant
       "group_name_template": "ACE7CN x {达人名}",  # at most 30 characters after substitution
       "catalog_fresh_hours": 24,      # freshness threshold for the opening check
       "platform_alert_hours": 2,       # a platform whose login is lost is told to the operator once in this many hours
@@ -184,6 +185,7 @@ THINKING_LEVELS = ("default", "off", "low")
 THINKING_BUDGET_MIN = 1024                           # the messages endpoint takes no smaller budget (``low`` is this one)
 DEFAULTS = {**chat_vision.DEFAULTS, "catalog_fresh_hours": 24, "auto_name_group": True, "group_name_template": "ACE7CN x {达人名}", "stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 900,
             "looks_per_hour": 120, "first_looks_per_hour": 40, "daily_pause_after": 2,
+            "delegation_write_receipt": "compact",
             "max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20,
             "site_poll_minutes": 0, "deck_writes": "off", "auto_expire_send_hours": 4.0, "operator_coalesce_sec": 4.0,
             # P8 (each one a typed field of ``Settings`` below)
@@ -351,6 +353,7 @@ class Settings:
     auto_name_group: bool = DEFAULTS["auto_name_group"]
     group_name_template: str = DEFAULTS["group_name_template"]
     daily_pause_after: int = DEFAULTS["daily_pause_after"]
+    delegation_write_receipt: str = DEFAULTS["delegation_write_receipt"]
 
     @property
     def agent_home(self) -> Path:
@@ -938,6 +941,9 @@ def load(config_file: Optional[Path] = None) -> Settings:
         vision = chat_vision.limits(section)
     except ValueError as exc:
         raise SettingsError(str(exc)) from None
+    receipt = section.get("delegation_write_receipt", DEFAULTS["delegation_write_receipt"])
+    if receipt not in ("compact", "realtime_writes"):
+        raise SettingsError("config.json 的 agent.delegation_write_receipt 只能是 compact / realtime_writes")
     naming = section.get("auto_name_group", DEFAULTS["auto_name_group"])
     template = section.get("group_name_template", DEFAULTS["group_name_template"])
     if type(naming) is not bool or not isinstance(template, str) or template.count("{达人名}") != 1 or not template.replace("{达人名}", "").strip():
@@ -1018,6 +1024,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
         first_looks_per_hour=_int(section.get("first_looks_per_hour"), DEFAULTS["first_looks_per_hour"], 1, 3600, "first_looks_per_hour"),
         catalog_fresh_hours=_int(section.get("catalog_fresh_hours"), DEFAULTS["catalog_fresh_hours"], 1, 720, "catalog_fresh_hours"),
         daily_pause_after=_int(section.get("daily_pause_after"), DEFAULTS["daily_pause_after"], 2, 100, "daily_pause_after"),
+        delegation_write_receipt=receipt,
         stock_max_delta=_int(section.get("stock_max_delta"), DEFAULTS["stock_max_delta"], 1, 10000000, "stock_max_delta"),
         stock_max_rows=_int(section.get("stock_max_rows"), DEFAULTS["stock_max_rows"], 1, 100, "stock_max_rows"),
         stock_read_seconds=_int(section.get("stock_read_seconds"), DEFAULTS["stock_read_seconds"], 30, 3600, "stock_read_seconds"),

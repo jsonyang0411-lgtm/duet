@@ -87,7 +87,7 @@ from . import settings as settings_mod
 from . import trust as trust_mod
 from . import sheetseen, watch_instance
 from .delegation import OwnerApproval
-from . import daily, revision, group_naming
+from . import daily, revision, group_naming, delegation_receipts
 from . import ships as ships_mod
 from . import sitesubs as sites_mod
 from .age import FRESH, LATE, NO_CLOCK, OLD, STALE_SEC, Ages
@@ -522,6 +522,7 @@ class RunContext:
     levels: List[str] = field(default_factory=list)      # the level of each notice (``info`` / ``need_decision``), beside ``notices``
     decisions: int = 0                                   # ``need_decision`` notices of this run: only these hold automatic work back
     held_why: str = ""                                   # full automation: why this run's bundle waits for the operator
+    write_alert: str = ""                                # one partial result to include in the remaining card
     down: set = field(default_factory=set)               # platforms a tool of this run found logged out (``health.py``)
     look: Dict[str, Any] = field(default_factory=dict)   # the chat this run looks at ({ref, kind, since, n, label}): what waits
                                                          # for a platform when one is down
@@ -2017,13 +2018,19 @@ class Watcher(ConsoleDoor, Marking):
             now, eff["quiet_hours"], "ships" if by == "ships" else "auto_send")
         what = "发送" if verdict.level == autonomy_mod.L0 else "办理"
         steps: List[str] = []
+
+        def write_receipt():
+            if context.delegation and by != "operator" and getattr(self.settings, "delegation_write_receipt", "compact") == "realtime_writes":
+                return delegation_receipts.receipt(self.proposals, bundle, items, context.delegation, context.look)
+            return ""
+
         if not quiet:
             cmd = f"执行 {bundle}" + (f" 的 {items[0]['n']}" if resume else "")
             handled = self._automatic(session.id, cmd, items)
             if handled is None:
                 return False
             if not (handled.states and all(s == "done" for s in handled.states)):
-                return self._auto_stopped(session, what, handled.text)
+                return self._auto_stopped(session, what, handled.text, write_receipt())
             steps = [autonomy_mod.step_words(it) for it in items]
         else:
             release = scheduler_mod.release_at(now, eff["quiet_hours"])
@@ -2031,26 +2038,27 @@ class Watcher(ConsoleDoor, Marking):
                 if it.get("kind") == "send" and not it["payload"].get("deliver_at"):
                     at = self._defer(it, bundle, release + len(steps))        # (the order of the card is the order they go in)
                     if at is None:
-                        return self._auto_stopped(session, what, "静默时段里要顺延的一条回复没排上：这张卡请你看一下。")
+                        return self._auto_stopped(session, what, "静默时段里要顺延的一条回复没排上：这张卡请你看一下。", write_receipt())
                     self._mark_meter(quiet_deferred=True)
                     steps.append(autonomy_mod.step_words(it, deferred_to=at))
                     continue
                 handled = self._automatic(session.id, f"执行 {bundle} 的 {it['n']}", [it])
                 if handled is None or not (handled.states and all(s == "done" for s in handled.states)):
-                    return self._auto_stopped(session, what, handled.text if handled is not None else "这一项没有执行。")
+                    return self._auto_stopped(session, what, handled.text if handled is not None else "这一项没有执行。", write_receipt())
                 steps.append(autonomy_mod.step_words(it))
             self.log(f"静默时段：#{bundle} 要发的话排到 {scheduler_mod.fmt_when(release)} 以后")
         legacy = eff["mode"] == "semi" and not quiet and all(it.get("kind") == "send" for it in items)
         receipt = auto_receipt(items) if legacy else autonomy_mod.receipt_line(autonomy_mod.bundle_label(items, label), steps)
         if not quiet and len(items) > 1 and any(i["kind"] == "platform" for i in items):
             receipt = handled.text
+        brief = write_receipt()
         self._mark_meter(outcome=metrics_mod.AUTO_DONE)
         with self._state_lock:
             autonomy_mod.count(self.state, now, done=1)
-            if eff["receipt_mode"] == "compact":                  # (a success nobody has to act on: summed up later)
+            if not brief and eff["receipt_mode"] == "compact":    # (a success nobody has to act on: summed up later)
                 autonomy_mod.ledger_add(self.state, now, autonomy_mod.receipt_line(autonomy_mod.bundle_label(items, label), steps))
-        if eff["receipt_mode"] != "compact":
-            self.tell(receipt)
+        if brief or eff["receipt_mode"] != "compact":
+            self.tell(brief or receipt)
         self._remember(receipt)
         return True
 
@@ -2108,12 +2116,18 @@ class Watcher(ConsoleDoor, Marking):
             self._remember(receipt)
         return not left
 
-    def _auto_stopped(self, session: Session, what: str, text: str) -> bool:
+    def _auto_stopped(self, session: Session, what: str, text: str, brief: str = "") -> bool:
         """An automatic run that did not get to its end: the operator is told at once (never only in a digest); what is left of
         the card goes to him as a card."""
-        self.tell(f"自动{what}未完成" + ("，请核对原回复" if self._daily else "") + f"：\n{text}")
+        if not brief:
+            self.tell(f"自动{what}未完成" + ("，请核对原回复" if self._daily else "") + f"：\n{text}")
         self._mark_meter(outcome=metrics_mod.ERROR)                  # (what is left of the card, when it goes out, makes it ``card``)
-        return not self._card_of(session)
+        left = self._card_of(session)
+        if brief and left:
+            self._run().write_alert = brief
+        elif brief:
+            self.tell(brief)
+        return not left
 
     def _defer(self, it: dict, bundle: int, at: float, limited=None) -> Optional[float]:
         """The quiet hours' hard block: a reply code was about to send goes on the schedule for ``at`` instead; its proposal is
@@ -2392,6 +2406,7 @@ class Watcher(ConsoleDoor, Marking):
             self.tell(error_line.replace("{why}", why))
         if card and error is None:
             card = "" if self._try_auto_send(session, first_look, by=by, label=label) else self._card_of(session)
+            quiet_summary = quiet_summary or bool(self._run().write_alert)
             held = self._run().held_why
             if card and held and not clean_cards(self.settings):
                 card += f"\n（全自动没直接办：{autonomy_mod.why_text(held)}）"
@@ -2415,6 +2430,9 @@ class Watcher(ConsoleDoor, Marking):
                     if SCRUBBED in scrub(clean_terminal(said)):      #  summary stays in his history, and a card's line in it
                         self._mark_meter(scrub_fallback=True)        #  is counted as if it had gone)
                     self._remember(f"{SUMMARY_KEPT.format(label=label)}\n{wrap_untrusted(said)}")
+        if self._run().write_alert:  # The remaining card went only to the console or was withdrawn.
+            self.tell(self._run().write_alert)
+            self._run().write_alert = ""
         sent_on_card = {str(Path(f).resolve()) for f in card_files}
         sheets = [] if card else self._sheet_files(session)
         levels = self._run().levels
@@ -4144,8 +4162,14 @@ class Watcher(ConsoleDoor, Marking):
         or a later reminder (``console_first``); ``full`` (his 「看 N」): the whole card, whatever the mode."""
         pin = CLEAN_HEADER.match(card)
         found = pin or re.match(r"确认卡 #(\d+)", card)
-        if found and not full and self.ops_card(int(found.group(1)), card, files):
-            return
+        if found and not full:
+            # In console_first the alert itself reminds the operator of the remaining card.
+            with self._state_lock if self._run().write_alert else contextlib.nullcontext():
+                if self.ops_card(int(found[1]), card, files):
+                    if self._run().write_alert:
+                        self._ops_due.discard(int(found[1]))
+                        self._run().write_alert += f"。剩余项在工作台，也可回「看 {found[1]}」"
+                    return
         attached = {str(Path(f).resolve()) for f in (files or ())}
         compact = compact_cards(self.settings)
         work = Path(self.settings.workspace)
@@ -4173,13 +4197,14 @@ class Watcher(ConsoleDoor, Marking):
         if clean_cards(self.settings):
             shown = without_paths(shown)
         bundle = int(found.group(1)) if found else 0
+        limit = PART_CHARS - (len(self._run().write_alert) + 1 if self._run().write_alert else 0)
         if pin:
             more = f"📌 #{bundle}（续）\n"
-            parts = parts_of(shown, PART_CHARS - len(more))
+            parts = parts_of(shown, limit - len(more))
             self._post([more + part if i else part for i, part in enumerate(parts)], files, bundle)
             return
         more = CONTINUED.format(b=bundle) if bundle else ""
-        parts = parts_of(shown, PART_CHARS - len(CARD_MARK) - 1 - (len(more) + 1 if more else 0))
+        parts = parts_of(shown, limit - len(CARD_MARK) - 1 - (len(more) + 1 if more else 0))
         self._post([f"{CARD_MARK}\n{part}" if i == 0 or not more else f"{CARD_MARK}\n{more}\n{part}"
                     for i, part in enumerate(parts)], files, bundle)
 
@@ -4194,6 +4219,12 @@ class Watcher(ConsoleDoor, Marking):
         files = [str(f) for f in files or () if not internal_file(f)]
         marker = self._keep_picks(files[:9])
         texts = list(texts) or ([""] if files else [])
+        if card and texts and self._run().write_alert:
+            # Merge the alert with the first part, preserving the exact header needed for quoted approvals.
+            lines = texts[0].split("\n")
+            lines.insert(2 if lines[0] == CARD_MARK else 1, self._run().write_alert)
+            texts[0] = "\n".join(lines)
+            self._run().write_alert = ""
         if marker:
             # Put the version near the start so a truncated WeChat quote still identifies the sheet.
             first, sep, rest = texts[-1].partition("\n")
