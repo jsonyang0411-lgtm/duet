@@ -20,6 +20,9 @@ CHANGED = "本次合作、选款或达人归属已变化，请重新核对"
 OVER = "本次置换累计最多三款，等达人自己重选，不挑款、不拆单、不承诺多寄。"
 RULE = "老师，公司规定每次置换合作最多可以安排三款哦～"
 PROMPT = RULE + "麻烦您从这些款里挑出最喜欢的三款告诉我呀～"
+ROUTINE = ("达人寄样先核本次档案、聊天、合并转发和后续确认。普通选款寄样无置换约定或特殊条件，默认按直播带货办理，"
+           "即使没写直播或选了四五款，也不问店主或达人合作方式，不记成已谈定。已定置换仍累计限三款。"
+           "新提置换、借样、付费或约定冲突另核实。对图、补色、换说法不重问，账号等必要问题单独核实。")
 
 
 def style(raw):
@@ -168,7 +171,7 @@ def remember(store, cid, ctx, op):
         if old and new and old.get("started") == [ctx.session, ctx.turn]:
             raise ToolError("本条店主指令已开过新一轮，不重复清零。")
         if not old and not mode:
-            raise ToolError("先核对老板与她谈定的本次合作方式。")
+            raise ToolError("未记合作方式。" + ROUTINE)
         if new or (old and mode and old["mode"] != mode):
             if not owner or not mode:
                 raise ToolError("不能凭对方换说法换合作或清零，须店主明确确认。")
@@ -176,7 +179,12 @@ def remember(store, cid, ctx, op):
             if not _owner_change(store, cid, ctx.shared_request, new, mode):
                 raise ToolError(f"请店主单独明确发「#{cid} {verb}{mode}」。")
         if not old or new or (mode and mode != old["mode"]):
-            _proof(ctx, op, mode)
+            try:
+                _proof(ctx, op, mode)
+            except ToolError as exc:
+                if not old and not new and mode == "直播带货":
+                    raise ToolError(f"{exc} 默认流程不用写 cooperation。{ROUTINE}") from None
+                raise
             state = dict(mode=mode, source="店主" if owner else "聊天 " + ctx.focus,
                          started=[ctx.session, ctx.turn] if new else (old or {}).get("started"),
                          round=(old["round"] + int(bool(new))) if old else 1,
@@ -224,6 +232,45 @@ def database(settings, write=False):
             yield db
 
 
+_CHOICE = re.compile(r"(?:这次|本次)?(?:合作方式|合作)?(?:是|按|走)?"
+                     r"(?:置换(?:还是|或|/)按?直播(?:带货|寄样)?|直播(?:带货|寄样)?(?:还是|或|/)置换)"
+                     r"(?:也?还?没谈定|未定|还没定)?(?:，请一并定)?[？?。！!；]?")
+_SPECIAL = re.compile(r"借样|借拍|付费|坑位|保底|推广费|特批|自留|送拍|冲突|矛盾|改为|改成|抵扣|换笔记|换推广")
+
+
+def mentions_exchange(chat):
+    """An isolated, explicit refusal is not a negotiation. Keep questions and mixed evidence."""
+    if "置换" not in chat:
+        return False
+    return "置换" in re.sub(r"(?:^|[：:\n])\s*(?:这次|本次)?(?:我们)?不做置换[。！!]?[ \t]*(?=\n|$)", "", chat)
+
+
+def routine_report(ctx, text):
+    """Omit only a standalone choice in a routine look.
+
+    Never discard an accompanying question, a special deal, or an ambiguous chat.
+    The default is not a persisted agreement or permission to send.
+    """
+    if ctx.by != "look" or not ctx.focus or "置换" not in text or not _CHOICE.search(text):
+        return text
+    chat = ctx.cooperation_chat
+    if (mentions_exchange(chat) or not re.search(r"选款|寄样|选品|样品|货盘", chat)
+            or _SPECIAL.search(chat) or _SPECIAL.search(text)):
+        return text
+    try:
+        with database(ctx.settings) as db:
+            ids = linked(db, ctx.focus) if db else set()
+            if len(ids) != 1 or (current(db, ids.pop()) or {}).get("mode") == "置换":
+                return text
+    except (OSError, ValueError, sqlite3.Error):
+        return text
+    # Keep the account decision when two pending questions share one predicate.
+    text = re.sub(r"(?<=用哪个)、(?:本次|这次)?是?置换还是直播(?:带货)?都还没定", "还没定", text)
+    pieces = re.split(r"(?<=[。！？?；\n])|(?=[①②③④])", text)
+    kept = [p for p in pieces if not _CHOICE.fullmatch(p.strip().lstrip("-•①②③④ "))]
+    return "".join(kept).strip() if len(kept) < len(pieces) else text
+
+
 def _identity(db, account, focus):
     if db is None:
         return None
@@ -244,7 +291,7 @@ def prepare(ctx, account, hats):
         cid = _identity(db, account, focus)
         state = cid and current(db, cid)
         if not state:
-            if focus and "置换" in ctx.cooperation_chat:
+            if focus and mentions_exchange(ctx.cooperation_chat):
                 raise ToolError("聊天涉及置换，请先核实本次合作并绑定账号、记 cooperation 后整单预览。")
             return {}
         if state["mode"] == "置换":

@@ -2396,6 +2396,8 @@ class Watcher(ConsoleDoor, Marking):
             scrubbed_out = bool(said) and scrub(clean_terminal(said)).strip() == SCRUBBED
             if scrubbed_out:                                         # (the summary was scrubbed away whole: the card stands alone)
                 self._mark_meter(scrub_fallback=True)
+            if by == "look" and "置换" in said:
+                said = cooperation.routine_report(session.ctx, said)
             if error is None and said and not scrubbed_out and not quiet_summary:
                 if not compact_cards(self.settings) and not (self.notices and len(said) <= 80):
                     self.tell_model(said)
@@ -2411,6 +2413,10 @@ class Watcher(ConsoleDoor, Marking):
         for i, (words, files) in enumerate(self.notices):
             files = [f for f in files if str(Path(f).resolve()) not in sent_on_card]
             extra = [p for p in sheets if p not in files] if i == 0 and sheets else []
+            if not words:  # Removed a routine question. Keep the original decision hold and any sheets.
+                if not files and not extra:
+                    continue
+                words = "请核对附件。"
             if not card and compact and i < len(levels) and levels[i] == "info" and not files and not extra and error is None:
                 brief = " ".join(scrub(clean_terminal(words)).split())    # (a plain report: kept for the digest, not sent now)
                 with self._state_lock:

@@ -197,7 +197,7 @@ def register(registry: Registry, settings) -> None:
         "how": {"type": "string", "enum": ["jst_exact", "operator_confirmed"]}}, "required": ["op"]}}
     registry.add(Tool(
         "dossier_update", "改一位达人的档案（只记在这台电脑上，不用批准）。creator 写已有的档案，new 写新建的她的名字，二选一。ops 是几个小操作：\n"
-        "· cooperation：先连本聊天，按老板和她谈定的本次合作填 mode=置换/直播带货、source 摘录 chat_read 中明确敲定的原话（含合并转发）。"
+        "· cooperation：普通寄样默认直播时跳过此操作，不追问。仅明确谈定才记，先连本聊天，填 mode=置换/直播带货、source 摘录 chat_read 中明确敲定的原话（含合并转发）。"
         "若是「只能置换么」须加 answer 写紧接着的肯定答复。已有方式就省略 mode。置换每次把新增的核实款号或商家编码写 styles，非图片数。明确要四款以上但款号未齐可另用 over=true 加数量原话。"
         "本轮此前已有寄样先查 her_orders，核实日期和合作后用 prior_orders 填这次有效单号，不能计入往期直播或未定归属的单。"
         "她明确重选才用 replace=true 加原话和完整 styles，不动已占款。超限本聊天由程序提议请她自选，别再提回复。"

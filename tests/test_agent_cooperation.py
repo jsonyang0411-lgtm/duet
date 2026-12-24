@@ -173,6 +173,96 @@ def test_erp_reservation_survives_restart_reselection_and_another_account(env, f
     assert out.error and C.OVER in out.text and len(fake.writes()) == 1
 
 
+def test_normal_samples_do_not_require_an_agreement_or_lock_out_later_exchange(env, fake):
+    store, cid, ctx = setup_creator(env.settings, None)
+    ctx.cooperation_chat = "合并转发\n这几款下月能上吗\n可以的\n请安排寄样"
+    with pytest.raises(ToolError, match="默认按直播带货"):
+        C.remember(store, cid, ctx, dict(mode="直播带货", source="请安排寄样"))
+    with pytest.raises(ToolError, match="默认按直播带货"):
+        C.remember(store, cid, ctx, dict(styles=[A, B, D, E]))
+    assert C.prepare(ctx, SAMPLE["creator_account"], [{"code": c} for c in (A, B, D, E)]) == {}
+    assert C.current(store.db, cid) is None and not ctx.exchange_reply
+    assert not env.call("propose_sample_order", dict(SAMPLE, hats=[A, B, D, E])).error
+    assert env.state() == "proposed" and not fake.writes()
+    ctx.cooperation_chat = CHAT
+    with pytest.raises(ToolError, match="聊天涉及置换"):
+        C.prepare(ctx, SAMPLE["creator_account"], [{"code": A}])
+    C.remember(store, cid, ctx, dict(mode="置换", source=YES, styles=[A, B, D, E]))
+    assert ctx.exchange_reply == C.PROMPT
+    env.proposals.operator_line("s1", "执行 1")
+    assert env.state() == "stale" and not fake.writes()
+
+
+@pytest.mark.parametrize("daily", [False, True])
+def test_normal_group_look_does_not_repeat_question_or_lose_account_decision(d, daily):
+    store, cid, _ = setup_creator(d.settings, None)
+    dossier_tools.register(d.registry, d.settings)
+    if daily:
+        enable(d)
+    d.registry.get("chat_read").run = lambda *a: ToolResult("她：这四款能安排寄样吗", untrusted=True)
+    for words in ["这次按置换还是直播带货？", "直播还是置换？", "①用哪个抖音号？②置换还是直播带货？"]:
+        d.client.replies += [rep("", ("notify_operator", {"text": words})), rep("核对选款中")]
+        d.now_look(GROUP)
+    reports = "\n".join(d.told())
+    assert "置换还是" not in reports and "还是置换" not in reports
+    assert reports.count("用哪个抖音号") == 1
+    assert "默认按直播带货" in d.first_text(0)
+    assert "未向店主追问合作方式" in str(d.client.calls[1]["messages"])
+    assert C.current(store.db, cid) is None and not d.relay.sends_to(GROUP)
+    d.client.replies.append(rep("已核对"))
+    d.operator_says("对图后还缺什么")
+    assert C.ROUTINE in d.client.calls[-1]["system"]
+
+
+def test_routine_notification_keeps_grant_boundary_and_sheet(d):
+    setup_creator(d.settings, None)
+    enable(d)
+    d.registry.get("chat_read").run = lambda *a: ToolResult("请安排寄样", untrusted=True)
+    d.client.replies += [rep("", ("compare_sheet", {}),
+                             ("notify_operator", {"text": "置换还是直播？", "files": [str(d.sheet)]}),
+                             ("propose_wechat_send", {"text": "老师您好", "chat": GROUP, "auto_ok": True})),
+                         rep("已列出对图单")]
+    d.now_look(GROUP)
+    assert d.item()["state"] == "proposed" and not d.relay.sends_to(GROUP)
+    assert not any("置换还是" in t for t in d.told())
+    assert [files for ref, _, files in d.relay.went if files] == [[d.sheet.name]]
+
+
+@pytest.mark.parametrize("chat", ["合并转发\n老板：置换可以的", "寄样能置换吗", "寄样要付费", "工作室借样", "", "你好"])
+def test_do_not_suppress_special_or_unread_chat(env, chat):
+    store, cid, ctx = setup_creator(env.settings, None)
+    ctx.cooperation_chat = chat
+    question = "置换还是直播？"
+    assert C.routine_report(ctx, question) == question
+    assert C.current(store.db, cid) is None
+
+
+def test_routine_filter_is_scoped_to_one_creator_and_separate_questions(env):
+    store, cid, ctx = setup_creator(env.settings, None)
+    ctx.cooperation_chat = "这四款请寄样"
+    ask = "这次是置换还是直播带货？"
+    assert C.routine_report(ctx, "两个号用哪个、这次是置换还是直播带货都还没定。") == "两个号用哪个还没定。"
+    assert C.routine_report(ctx, "请先认款。" + ask + "黑色还是蓝色？") == "请先认款。黑色还是蓝色？"
+    for text in ("老板说法有冲突。" + ask, "对方要求置换还是直播都要付费？", "她原话说「置换还是直播？」"):
+        assert C.routine_report(ctx, text) == text
+    ctx.by = "operator"
+    assert C.routine_report(ctx, ask) == ask
+    ctx.by = "look"
+    store.link_chat(store.create("另一位测试达人"), GROUP, "测试合作群", "group")
+    assert C.routine_report(ctx, ask) == ask
+
+
+def test_clear_negative_does_not_force_a_decision_but_mixed_evidence_still_holds(env):
+    store, cid, ctx = setup_creator(env.settings, None)
+    ctx.cooperation_chat = "合并转发\n品牌：这次不做置换。\n达人：想寄样"
+    assert C.prepare(ctx, SAMPLE["creator_account"], [{"code": A}]) == {}
+    for line in ("要置换吗？", "不做置换？", "后来确定置换", "这次不做置换，另一个号可以置换"):
+        ctx.cooperation_chat = "品牌：不做置换\n达人：" + line
+        with pytest.raises(ToolError, match="聊天涉及置换"):
+            C.prepare(ctx, SAMPLE["creator_account"], [{"code": A}])
+    assert C.current(store.db, cid) is None
+
+
 def test_live_is_not_exchange(env, fake):
     store, cid, ctx = setup_creator(env.settings, "直播带货")
     C.remember(store, cid, ctx, dict(styles=[A, B, D, E]))
