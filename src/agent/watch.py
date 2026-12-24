@@ -949,6 +949,16 @@ class Watcher(ConsoleDoor, Marking):
             self._save_said = now
             self.log(f"watch.json 写不进去（{why}）" + (f"：已经 {self._save_misses} 次" if self._save_misses > 1 else ""))
 
+    @property
+    def admin_ref(self):
+        return self._admin_ref
+
+    @admin_ref.setter
+    def admin_ref(self, ref):
+        self._admin_ref = ref
+        if self.proposals is not None:
+            self.proposals._admin_ref = ref
+
     # ── start ──
     def start(self) -> None:
         """The bot's facts (``check``), the operator's chat, and where the feed starts: at its end, the first time."""
@@ -3668,12 +3678,28 @@ class Watcher(ConsoleDoor, Marking):
             finally:
                 self._drain_notes()
 
+    def _quoted_sample_chat(self, line):
+        """Match only the sheet reference. An existing proposal may already have retired its map."""
+        kept = picks_mod.live(self.state, picks_mod.answer_sec(self.settings), self.clock(), include_done=True)
+        quote, sid = line.get("quote"), line.get("quoted_server_id")
+        hits = picks_mod.referenced(kept, self.admin_ref, sid) if sid else []
+        if len(hits) > 1 or line.get("quoted_card"):
+            return None
+        if quote not in (None, "", "[消息]", "[图片]", "[文件]"):
+            _, tag = picks_mod.sheet_reply("全对", quote)
+            if not tag or tag[0] != "对图单":
+                return None
+            hits = [e for e in (hits or kept) if e["id"].startswith(tag[1])]
+        if len(hits) == 1 and hits[0]["kind"] == "sample":
+            return hits[0]["chat_ref"]
+        return None
+
     def _operator_turn_in_context(self, line: dict) -> None:
         note = str(line.get("age_note") or "")                       # (``_operator_lines``: his words are older than they look)
         feedback = ("", "")                                          # (P14 补: the reason of his 「取消 N 口径不对」)
         if self.proposals and not note and not _is_approval_line(line) and not req.greeting(line):
             with self.proposals._mutex:
-                req.observe_owner(self.proposals._db, line)
+                req.observe_owner(self.proposals._db, line, quoted_sheet=self._quoted_sample_chat)
         forwarded = any(_forwarded(x) for x in line.get("batch") or [line])
         if not forwarded and not note:
             pending = req.pending_reply(self.proposals, line)

@@ -276,6 +276,7 @@ class Proposals:
         self._db.execute("PRAGMA synchronous = FULL")          # the key and 'executing' must be on disk before the call
         self._db.executescript(SCHEMA + req.SCHEMA + sample_orders.SCHEMA)
         self._relay = None
+        self._admin_ref = ""
         self._paused = self._recovery_pending
         self._seed_bundle_numbers()
         self._recover()
@@ -380,7 +381,13 @@ class Proposals:
         self._guard_single_xhs(ctx, kind, payload)
         evidence = dict(getattr(ctx, "input_versions", {}))
         ref = payload.get("ref")
-        if self._relay and ref and ref not in evidence:
+        admin = self._admin_ref
+        if admin and (admin in evidence or ref == admin):
+            evidence.pop(admin, None)
+            if "owner" not in evidence:
+                with self._mutex:
+                    evidence["owner"] = [req.version(self._db, "owner"), None]
+        if self._relay and ref and ref != admin and ref not in evidence:
             evidence[ref] = req.capture(self, ref)
         action = payload.get("action") if kind == "platform" else None
         if isinstance(action, dict) and action.get("action") == "dy.channel_goods" and self._relay:

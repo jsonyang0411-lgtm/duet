@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS item_inputs(item INTEGER PRIMARY KEY, evidence TEXT N
 CREATE TABLE IF NOT EXISTS claim_inputs(item INTEGER PRIMARY KEY, digest TEXT, versions TEXT, dependencies TEXT);
 CREATE TABLE IF NOT EXISTS owner_scope(version INTEGER PRIMARY KEY, affected TEXT, summary TEXT);
 CREATE TABLE IF NOT EXISTS wording_only(version INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS photo_only(version INTEGER PRIMARY KEY, chat_ref TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS approval_log(bundle INTEGER, scope TEXT, actor TEXT, approved_at REAL, verb TEXT);
 """
 CHANGED = "需求已变，请重新预览"
@@ -43,10 +44,13 @@ def friend_notice(line):
     return bool(line.get("kind") == "text" and _FRIEND.fullmatch(words))
 
 
+def _has_material(line):
+    return any(line.get(k) for k in ("card", "record", "has_image", "files", "file", "file_name", "url", "link", "image"))
+
+
 def attached(line):
-    return ("quote" in line or any(line.get(k) for k in (
-        "quoted_server_id", "quoted_content", "quoted_preview", "quoted_image_id", "quoted_card",
-        "card", "quoted_kind", "record", "has_image", "files", "file", "file_name", "url", "link", "image")))
+    return ("quote" in line or _has_material(line) or any(line.get(k) for k in (
+        "quoted_server_id", "quoted_content", "quoted_preview", "quoted_image_id", "quoted_card", "quoted_kind")))
 
 
 def fingerprint(value):
@@ -72,7 +76,7 @@ _PHOTOS_OK = r"(?:图片|照片|对图单?|认款|图)?(?:全对|都对|全部�
 _WORDS = r"(?:群里?的?)?(?:回复|话术|回话)"
 _EDIT = r"(?:重拟|重写|重新拟|重新写|改|修改)(?:一下)?"
 _REWORD = rf"(?:只|仅)?(?:把)?(?:{_EDIT}{_WORDS}|{_WORDS}{_EDIT})"
-_WORDING = re.compile(rf"(?:{_PHOTOS_OK}(?:[,，。 ]*{_REWORD})?|{_REWORD})[。！!]*")
+_PHOTO_ACK = re.compile(rf"{_PHOTOS_OK}[。！!]*")
 
 
 def reword_only(words):
@@ -143,42 +147,77 @@ def pending_reply(book, line):
     return ""
 
 
-def observe_owner(db, line):
+def observe_owner(db, line, *, quoted_sheet=None):
     # Retain only affected item ids and a classified summary. Automatic claims still check the entire generation.
     parts = line.get("batch") or [line]
     with db:
         db.execute("BEGIN IMMEDIATE")
         observe(db, "owner")
         affected = set()
-        rows = db.execute("SELECT id,bundle,payload,lines FROM items WHERE state IN ('proposed','approved','executing')").fetchall()
+        rows = db.execute("SELECT id,bundle,payload,lines,kind FROM items WHERE state IN ('proposed','approved','executing')").fetchall()
         summary = "状态查询"
         for part in parts:
             if status_query(part):
                 continue
-            words = (str(part.get("text") or "") + " " + str(part.get("quote") or "")).casefold()
+            text = str(part.get("text") or "")
+            words = (text + " " + str(part.get("quote") or "")).casefold()
+            # A hex sheet id can start with digits. It never names an approval card.
+            words = re.sub(r"(?:对图单|退样图鉴)\s*#?[a-f0-9]{4,12}(?![a-z0-9])", "", words)
             numbered = {int(x) for x in re.findall(r"(?:#|卡号?\s*)(\d{1,8})(?!\d)", words)}
             numbered.update(int(x) for x in re.findall(r"(?:^|[\s、和])([1-9]\d{3,7})(?=\s|[、和先别改换停取消]|$)", words))
             matched = set()
-            for iid, bundle, raw, lines in rows:
+            for iid, bundle, raw, lines, _ in rows:
                 if bundle in numbered or any(k and k in words for k in subject_keys(json.loads(raw), json.loads(lines))):
                     matched.add(iid)
             if not numbered and not matched and _HALT.fullmatch(words.strip()):
                 matched.update(i[0] for i in rows)
-            # Unscoped physical fulfilment changes remain binding if no creator can be identified.
-            if not numbered and not matched and (attached(part) or re.search(r"改地址|换成|先别|暂停|取消|不要寄", words)):
-                matched.update(i[0] for i in rows if json.loads(i[2]).get("action") == "jst.sample_order")
+            if not numbered and not matched:
+                # An unscoped rewrite still affects pending replies on a numbered approval.
+                if reword_only(text):
+                    matched.update(i[0] for i in rows if i[4] == "send")
+                if attached(part) or re.search(r"改地址|换成|先别|暂停|取消|不要寄", words):
+                    matched.update(i[0] for i in rows if json.loads(i[2]).get("action") == "jst.sample_order")
             if matched or not affected:
                 summary = topic(part)
             affected.update(matched)
-        db.execute("INSERT INTO owner_scope VALUES(?,?,?)", (version(db, "owner"), json.dumps(sorted(affected)), summary))
-        if all(p.get("kind") == "text" and not p.get("has_image") and not p.get("files")
-               and _WORDING.fullmatch(str(p.get("text", "")).strip()) for p in parts):
-            db.execute("INSERT INTO wording_only VALUES(?)", (version(db, "owner"),))
+        rev = version(db, "owner")
+        db.execute("INSERT INTO owner_scope VALUES(?,?,?)", (rev, json.dumps(sorted(affected)), summary))
+        # A quoted sheet is context, but an actual attachment is a new input.
+        if all(p.get("kind") == "text" and "record" not in p and not _has_material(p) for p in parts):
+            texts = [str(p.get("text") or "").strip() for p in parts]
+            if all(_PHOTO_ACK.fullmatch(t) for t in texts):
+                refs = {quoted_sheet(p) for p in parts if attached(p)} if quoted_sheet else set()
+                if None not in refs and len(refs) <= 1:
+                    db.execute("INSERT INTO photo_only VALUES(?,?)", (rev, next(iter(refs), "")))
+            elif all(_PHOTO_ACK.fullmatch(t) or reword_only(t) for t in texts):
+                db.execute("INSERT INTO wording_only VALUES(?)", (rev,))
 
 
 def only_wording(db, old, now):
-    return now >= old and db.execute("SELECT count(*) FROM wording_only WHERE version>? AND version<=?",
-                                     (old, now)).fetchone()[0] == now - old
+    """Neither a photo confirmation nor a wording edit changes a sample order."""
+    return now >= old and db.execute(
+        "SELECT count(*) FROM (SELECT version FROM wording_only UNION ALL SELECT version FROM photo_only) "
+        "WHERE version>? AND version<=?", (old, now)).fetchone()[0] == now - old
+
+
+def _sample_peers(db, item):
+    # A sheet caption may name the creator on the order but not the reply's chat, or vice versa.
+    if item.get("kind") != "send" and item.get("payload", {}).get("action") != "jst.sample_order":
+        return set()
+    return {r[0] for r in db.execute(
+        "SELECT id FROM items WHERE bundle=? AND EXISTS (SELECT 1 FROM sample_replies WHERE "
+        "(reply=? AND ordering=items.id) OR (ordering=? AND reply=items.id))", (item["bundle"], item["id"], item["id"]))}
+
+
+def _unchanged_sample(db, item, peers, evidence, old, now):
+    order = item.get("payload", {}).get("action") == "jst.sample_order"
+    if not order and not (peers and item.get("explicit") and item.get("kind") == "send"):
+        return False
+    refs = [r[0] for r in db.execute("SELECT chat_ref FROM photo_only WHERE version>? AND version<=?", (old, now))]
+    if order:
+        return all(not ref or ref in evidence for ref in refs) and only_wording(db, old, now)
+    # Legacy wording_only rows cannot prove the owner left the reply unchanged.
+    return len(refs) == now - old and all(not ref or ref == item["payload"].get("ref") for ref in refs)
 
 
 def greeting(line):
@@ -331,25 +370,31 @@ def check(book, item, *, after_execution=False):
         return UNREAD
     evidence = json.loads(rows[0][0])
     item["checked"] = {}
+    admin = getattr(book, "_admin_ref", "")
     for source, (old, before) in evidence.items():
+        # Old cards may also carry the raw owner chat. Exclude it from both
+        # the live reads and the subsequent locked generation comparison.
+        if admin and source == admin and "owner" in evidence:
+            continue
         with book._mutex:
             now = version(book._db, source)
         item["checked"][source] = now
         if source.startswith("site:") or source == "owner":
-            if now != old and source == "owner" and item.get("payload", {}).get("action") == "jst.sample_order":
-                with book._mutex:
-                    if only_wording(book._db, old, now):
-                        continue
-            if now != old:
-                if source != "owner":
-                    return f"{CHANGED}（选款站有新提交或选款内容更新）"
-                changes = book._q("SELECT affected,summary FROM owner_scope WHERE version>? AND version<=? ORDER BY version DESC", old, now)
-                relevant = [r[1] for r in changes if item["id"] in json.loads(r[0])]
-                if item.get("explicit") and explicit_card.get() and len(changes) == now - old and not relevant:
+            if now == old:
+                continue
+            if source != "owner":
+                return f"{CHANGED}（选款站有新提交或选款内容更新）"
+            with book._mutex:
+                peers = _sample_peers(book._db, item)
+                if _unchanged_sample(book._db, item, peers, evidence, old, now):
                     continue
-                message = (relevant or [r[1] for r in changes] or ["收到新指令"])[0]
-                return f"{CHANGED}（店主私聊{message}）"
-            continue
+            changes = book._q("SELECT affected,summary FROM owner_scope WHERE version>? AND version<=? ORDER BY version DESC", old, now)
+            targets = peers | {item["id"]}
+            relevant = [r[1] for r in changes if targets.intersection(json.loads(r[0]))]
+            if item.get("explicit") and explicit_card.get() and len(changes) == now - old and not relevant:
+                continue
+            message = (relevant or [r[1] for r in changes] or ["收到新指令"])[0]
+            return f"{CHANGED}（店主私聊{message}）"
         relay = book._relay
         if relay is None and hasattr(book.kinds.get("send"), "relay"):
             relay = book.kinds["send"].relay()
@@ -394,6 +439,6 @@ def reading(book, ctx, target):
             ref = found[0]["ref"]
         except Exception:
             return None
-    if not re.fullmatch("[0-9a-f]{12}", ref):
+    if ref == getattr(book, "_admin_ref", "") or not re.fullmatch("[0-9a-f]{12}", ref):
         return None
     return ref, ctx.input_versions.get(ref) or capture(book, ref)

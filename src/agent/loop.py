@@ -466,9 +466,10 @@ class Session:
                 if name == "chat_read" and not res.error and getattr(self.proposals, "_relay", None):
                     # Only the CLI header may identify a name lookup, never a quoted message.
                     head = re.search(r"，ref ([0-9a-f]{12})）", "\n".join(res.text.splitlines()[:2]))
-                    if reading and (not head or head[1] == reading[0]):
+                    admin = getattr(self.proposals, "_admin_ref", "")
+                    if reading and reading[0] != admin and (not head or head[1] == reading[0]):
                         self.ctx.input_versions.setdefault(*reading)
-                    elif head:
+                    elif head and head[1] != admin:
                         self.ctx.input_versions[head[1]] = [0, None]
             except Exception as e:   # (Registry.call never raises; a stand-in might)
                 self.log({"event": "tool_crash", "tool": name, "error": f"{type(e).__name__}: {e}"})
