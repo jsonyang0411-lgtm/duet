@@ -14,7 +14,6 @@ DEFAULT_LIMIT = 8
 _LOCK = threading.Lock()
 _CACHE = OrderedDict()
 _FULL_PRODUCT_STYLE = re.compile(r"^[A-Z][A-Z0-9_-]*?20(\d{2})(\d{2})(\d{2})0(\d{3})((?:[A-Z]-[A-Z0-9]+)?)$")
-_UID_AFTER = re.compile(r"((?:UID|uid)[\s:：=]*)([0-9A-Za-z_.-]{6,})")
 
 
 def short_code(value):
@@ -121,12 +120,12 @@ def result(catalog, query, shop="", limit=DEFAULT_LIMIT):
         {"shop": s, "item": i, "matched": m, "by": h} for s, i, m, h in found[:limit]]}
 
 
-def masked(value, mask_numbers):
+def masked(value, clean):
     """The same masks as a fresh CLI products invocation (no creator ids in scope)."""
     if isinstance(value, dict):
-        return {k: masked(v, mask_numbers) for k, v in value.items()}
+        return {k: masked(v, clean) for k, v in value.items()}
     if isinstance(value, list):
-        return [masked(v, mask_numbers) for v in value]
+        return [masked(v, clean) for v in value]
     if isinstance(value, str):
-        return _UID_AFTER.sub(lambda m: m[1] + "…" + m[2][-4:], mask_numbers(value))
+        return clean(value)
     return value

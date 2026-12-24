@@ -39,6 +39,7 @@
                                   # once when they end if it is still down
       "platform_probe_minutes": 10,    # how often a platform that is down is asked again (read only; 0 = only by what the looks see)
       "inprocess_catalog": true,      # false = use assist.py products in a subprocess
+      "reuse_chat_snapshot": true,   # reuse only the initial lookup of a background turn, never a final send check
       "read_cache_sec": 45,            # orders / her_orders / returns / products: the same question within these seconds is
                                   # answered from memory (readcache.py; cleared whenever something is carried out; 0 = off)
       "sheet_fast_sec": 60,            # compare_sheet: how long the hat index gets for every 6 rows before a plain local sheet
@@ -199,7 +200,7 @@ DEFAULTS = {**chat_vision.DEFAULTS, "catalog_fresh_hours": 24, "auto_name_group"
             # P10 (typed fields too)
             "hat_auto_refresh": True, "hat_sync_minutes": 720, "hat_sync_gap_sec": 4, "ships_fast_path": True, "suppress_stale_on_again": True,
             # P11 (a typed field too)
-            "ship_note_days": 14,
+            "ship_note_days": 14, "reuse_chat_snapshot": True,
             # P12 (typed fields too)
             "sheet_min_side": 128,
             "card_style": "compact", "notice_chars": 150, "live_slow_sec": 30.0, "quick_answer_hours": 24.0, "sheet_repeat_hours": 24.0,
@@ -304,6 +305,7 @@ class Settings:
     stock_max_rows: int = 50
     stock_read_seconds: int = 900
     continue_on_unverified_independent: bool = True    # proposals._approve: independent items go on past an unverified one
+    reuse_chat_snapshot: bool = DEFAULTS["reuse_chat_snapshot"]
     signed_hello_skip_days: int = 7                    # ships.signed_skip: how far back her chat is read (0 = off)
     ship_candidate_groups: int = 2                     # ships.candidates: how many chats are suggested (0 = off)
     ship_candidate_recent: int = 50                    # … out of this many recently active chats
@@ -984,7 +986,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
     if style is not None and style not in CARD_STYLES:
         raise SettingsError(f"config.json 的 agent.card_style 只能是 {' / '.join(CARD_STYLES)}（compact：卡上不重复；verbose：照旧全列；clean：微信极简）")
     switches = {}
-    for key in ("inprocess_catalog", "ships_fast_path", "suppress_stale_on_again", "hat_auto_refresh"):
+    for key in ("inprocess_catalog", "reuse_chat_snapshot", "ships_fast_path", "suppress_stale_on_again", "hat_auto_refresh"):
         value = section.get(key)
         if value is not None and not isinstance(value, bool):
             raise SettingsError(f"config.json 的 agent.{key} 要是 true 或 false")

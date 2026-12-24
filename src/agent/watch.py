@@ -1607,21 +1607,32 @@ class Watcher(ConsoleDoor, Marking):
         if _num(handed) and started - float(handed) >= 1.0:
             self.log(f"看聊天的线程排队等了 {int(started - float(handed))} 秒")
 
+    def _look_page(self, ref: str, p: dict):
+        """Drop forbidden targets, retry unreadable ones, and propagate a disconnected gateway."""
+        try:
+            if getattr(self.settings, "reuse_chat_snapshot", True):
+                snapshot = req.ChatSnapshot.read(self.proposals, self.relay, ref)
+                return snapshot.page(), snapshot
+            return {"chat": self.relay.resolve(ref)}, None
+        except RelayError as e:
+            if e.status in (403, 404):
+                with self._state_lock:
+                    self.state["pending"].pop(ref, None)                # (a chat that is gone or not allowed any more)
+                return None, None
+            if e.status == 0:
+                raise
+            self._unreadable(ref, p, e)
+            return None, None
+
     def _run_in_context(self, ref: str, p: dict, first: bool = False) -> None:
         """One fresh session looks at one chat.  A run that fails does not come back (the operator is told); a chat that cannot
         be read is tried again a few times and skipped meanwhile; the bot being away is raised (the chat stays waiting).
         ``first``: nobody has looked at this chat before (its first message says so; what the look marks or links, or the way it
         ended, decides whether and when the chat is looked at again: ``marking._settle_first``)."""
-        try:
-            chat = self.relay.resolve(ref)
-        except RelayError as e:
-            if e.status in (403, 404):
-                with self._state_lock:
-                    self.state["pending"].pop(ref, None)                # (a chat that is gone or not allowed any more)
-                return
-            if e.status == 0:
-                raise
-            return self._unreadable(ref, p, e)
+        page, snapshot = self._look_page(ref, p)
+        if page is None:
+            return
+        chat = page["chat"]
         name, kind = str(chat.get("name") or ""), "group" if chat.get("kind") == "group" else "private"
         with self._state_lock:
             self._names[ref] = name
@@ -1634,7 +1645,8 @@ class Watcher(ConsoleDoor, Marking):
         spoke_before = float(mark.get("spoke_at") or 0)                # (P10: a hand reply DURING the look is told apart by this)
         spoke = spoke_before >= since and not manual
         acked = self._maybe_auto_ack(ref, kind, name, since, mark, first, manual, spoke)
-        text = first_message(name, kind, ref, since, int(p.get("n") or 1), spoke, manual,
+        shown, names = prefetch_mod.prompt_name(self.settings, name)
+        text = first_message(shown, kind, ref, since, int(p.get("n") or 1), spoke, manual,
                              waiting=self.proposals.waiting() if self.proposals else (), first=first, acked=acked,
                              delegated=bool(self._run().delegation))
         with self._state_lock:
@@ -1649,8 +1661,9 @@ class Watcher(ConsoleDoor, Marking):
         if not manual:                                              # (a look the operator asked for by hand is outside the allowance)
             with self._state_lock:
                 self.pace.note(first, self.clock())
-        route = self._route(ref, since, first, manual, bool(resume))
-        session, error = self._turn(text, ref, "look", route=route)
+        route = self._route(ref, since, first, manual, bool(resume),
+                            prefetched_lines=page["lines"][-20:] if snapshot else None)
+        session, error = self._turn(text, ref, "look", route=route, snapshot=snapshot, chat_names=names)
         if self.pipeline:
             self.pipeline.events.put(("chat", ref))
         why = router_mod.escalation(session) if route.track == router_mod.FAST and error is None else ""
@@ -1659,7 +1672,22 @@ class Watcher(ConsoleDoor, Marking):
             reason = "model" if why.startswith("model:") else why  # free-form reasons stay out of the log
             self.log(f"看聊天 {ref[:4]}… 快速处理转完整处理（{reason}）：作废 {voided} 项，重新完整看一遍")
             self._mark_meter(route=router_mod.ESCALATED)
-            session, error = self._turn(text, ref, "look", add=True)
+            if snapshot is not None:
+                # The fast run can take seconds. No reuse across tracks, including its chat label.
+                self._run().notices, self._run().marks_q = [], []
+                page, snapshot = self._look_page(ref, p)
+                if page is None:
+                    return
+                chat = page["chat"]
+                name, kind = str(chat.get("name") or ""), "group" if chat.get("kind") == "group" else "private"
+                with self._state_lock:
+                    self._names[ref] = name
+                self._run().look.update(kind=kind, label=framed(name))
+                shown, names = prefetch_mod.prompt_name(self.settings, name)
+                text = first_message(shown, kind, ref, since, int(p.get("n") or 1), spoke, manual,
+                                     waiting=self.proposals.waiting() if self.proposals else (), first=first, acked=acked,
+                                     delegated=bool(self._run().delegation))
+            session, error = self._turn(text, ref, "look", add=True, snapshot=snapshot, chat_names=names)
         if (error is None and not spoke and kind == "group" and group_naming.nameless(name)
                 and not p.get("again") and not any(scope == IGNORE for _, scope, _ in self._run().marks_q)):
             group_naming.propose(self, session, ref)
@@ -1781,7 +1809,7 @@ class Watcher(ConsoleDoor, Marking):
             stop.set()
             thread.join(timeout=0.2)
 
-    def _route(self, ref: str, since: float, first: bool, manual: bool, resume: bool) -> "router_mod.Route":
+    def _route(self, ref: str, since: float, first: bool, manual: bool, resume: bool, *, prefetched_lines=None) -> "router_mod.Route":
         """P13: the track of this look (``router.classify``), from the chat's newest lines; noted on the meter (a code word: no
         word of the chat) and in the log.  The router off, or the chat unreadable here: the deep track, as before."""
         if self._run().delegation:
@@ -1792,7 +1820,7 @@ class Watcher(ConsoleDoor, Marking):
         lines: List[Any] = []
         if not (first or manual or resume):
             try:
-                lines = self.relay.chat(ref, 20).get("lines") or []
+                lines = prefetched_lines if prefetched_lines is not None else self.relay.chat(ref, 20).get("lines") or []
             except Exception as e:                                  # (a chat that cannot be read now: the look decides, deep)
                 self.log(f"分轨前读聊天没读成（{type(e).__name__}），走完整处理")
         route = router_mod.classify(self.settings, lines, since, first=first, manual=manual, resume=resume)
@@ -1816,7 +1844,8 @@ class Watcher(ConsoleDoor, Marking):
         return lighter() if callable(lighter) else self.client
 
     def _turn(self, text: str, focus: str, by: str, account: str = "", known=(), route: Any = None,
-              add: bool = False, waybills=()) -> Tuple[Session, Optional[Exception]]:
+              add: bool = False, waybills=(), snapshot: Optional[req.ChatSnapshot] = None,
+              chat_names=None) -> Tuple[Session, Optional[Exception]]:
         """A FRESH session runs the first message ``text`` (``operator=False``: never an approval).  ``(session, the error a
         model or a tool raised or None)``; what was stopped in the middle (Ctrl+C) still shows the card it filed, then goes on up.
         ``by``: ``look`` (at the chat ``focus``) or ``ships`` (``account``: the creator's account the ERP gave): the tools know it.
@@ -1843,11 +1872,13 @@ class Watcher(ConsoleDoor, Marking):
         session.ctx.waybills = tuple(waybills)
         if self.proposals is not None:
             with self.proposals._mutex:
-                session.ctx.input_versions = {"owner": [req.version(self.proposals._db, "owner"), None]}
+                owner_rev = snapshot.owner_rev if snapshot else req.version(self.proposals._db, "owner")
+                session.ctx.input_versions = {"owner": [owner_rev, None]}
             if focus:
                 observed = {}
                 observe = observed.update if by == "look" else None
-                session.ctx.input_versions[focus] = req.capture(self.proposals, focus, observe_page=observe)
+                session.ctx.input_versions[focus] = req.capture(self.proposals, focus, observe_page=observe,
+                                                                prefetched_page=snapshot)
                 if by == "look":
                     chat = observed.get("chat") or {}
                     if chat.get("ref") == focus and not group_naming.nameless(chat.get("name")):
@@ -1870,7 +1901,9 @@ class Watcher(ConsoleDoor, Marking):
         if by == "look" and focus:
             began = self.mono()
             try:
-                context_text, images = prefetch_mod.hydrate(session, focus)
+                kwargs = ({"prefetched_page": snapshot, "names": chat_names}
+                          if snapshot is not None and prefetch_mod.can_reuse(session) else {})
+                context_text, images = prefetch_mod.hydrate(session, focus, **kwargs)
                 text += context_text
             except ReadLimited as e:
                 self._mark_meter(outcome=metrics_mod.ERROR)

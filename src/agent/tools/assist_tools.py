@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
-from tools.assistant import product_catalog
+from tools.assistant import chat_format, product_catalog
 
 from .. import assist, readcache, sheetseen, revision
 from ..base import LOCAL, READ, Ctx, Registry, Tool, ToolError, ToolResult
@@ -49,7 +49,6 @@ _ORDER = re.compile(r"^YP[0-9A-Za-z]{6,30}$")
 _CODE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{2,63}$")
 _WAYBILL = re.compile(r"^[0-9A-Za-z]{8,30}$")
 _ID = re.compile(r"^[0-9A-Za-z_.][0-9A-Za-z_.-]{3,39}$")           # a 号 in full (a tail starts with 「…」)
-_LABELLED = re.compile(r"(?:抖音号|抖音ID|抖音id|小红书号|小红书ID|小红书id|UID|uid)\s*[:：=]?\s*([0-9A-Za-z_.][0-9A-Za-z_.-]{3,39})")
 _LINK = re.compile(r"^https://docs\.qq\.com/[^\s&#\"'<>]+$")
 _ROWS = re.compile(r"^[1-9][0-9]{0,4}(-[1-9][0-9]{0,4})?$")
 _SHEET = re.compile(r"(退样图鉴|对图单|候选并排图)：(.+?)（")
@@ -272,11 +271,15 @@ def ids_from_lookup(ctx: Ctx, a: dict, data, out: str) -> None:
 
 
 def ids_from_chat(ctx: Ctx, a: dict, data, out: str) -> None:
-    remember(ctx, *_LABELLED.findall(out))
+    remember(ctx, *chat_format.labelled_ids(out))
 
 
 def run_command(ctx: Ctx, argv: list, spec: "Spec", args: dict) -> ToolResult:
-    code, out, err = run_cached(ctx, argv, spec)
+    return _command_result(ctx, argv, spec, args, run_cached(ctx, argv, spec))
+
+
+def _command_result(ctx, argv, spec, args, completed):
+    code, out, err = completed
     out, err = out.strip(), err.strip()
     if code != 0:
         shown = "\n".join(part for part in (out, err) if part) or f"（命令没有输出，退出码 {code}）"
@@ -462,6 +465,20 @@ def seen_run(ctx: Ctx, spec: "Spec", args: dict) -> ToolResult:
     return result
 
 
+class ChatReader:
+    """Only the watcher's prefetch can supply rendered data. All model calls always read live."""
+
+    def __init__(self, spec):
+        self.spec = spec
+
+    def __call__(self, ctx, args):
+        return run_command(ctx, self.spec.build(ctx, args), self.spec, args)
+
+    def prefetched(self, ctx, args, rendered):
+        completed = (0, rendered[:assist.OUTPUT_MAX], "")
+        return _command_result(ctx, self.spec.build(ctx, args), self.spec, args, completed)
+
+
 class Spec:
     """One tool: its name, the text the model reads, the schema, how its arguments become argv, what its answer is."""
 
@@ -486,7 +503,7 @@ class Spec:
                 return seen_run(ctx, self, args)
             return run_command(ctx, self.build(ctx, args), self, args)
         return Tool(self.name, self.about, {"type": "object", "properties": self.props, "required": self.required},
-                    self.kind, run)
+                    self.kind, ChatReader(self) if self.name == "chat_read" else run)
 
 
 # ── the commands ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -595,13 +612,12 @@ def _catalog(ctx):
 
 
 def _catalog_result(catalog, argv):
-    from ..dossier import prm
     if catalog is None:
         return ToolResult(product_catalog.MISSING, error=True)
     shop = argv[argv.index("--shop") + 1] if "--shop" in argv else ""
     limit = int(argv[argv.index("--limit") + 1]) if "--limit" in argv else product_catalog.DEFAULT_LIMIT
     data = product_catalog.result(catalog, argv[1], shop, limit)
-    data = product_catalog.masked(data, prm("pii").mask_numbers)
+    data = product_catalog.masked(data, chat_format.clean)
     # Preserve the CLI transport's character ceiling for unusually large SKU lists.
     out = json.dumps(data, ensure_ascii=False, indent=1)
     if len(out) > assist.OUTPUT_MAX:

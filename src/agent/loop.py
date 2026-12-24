@@ -239,7 +239,8 @@ class Session:
         says; it goes to the model as it is."""
         self.ctx.turn += 1
         self.ctx.screenshot_calls = 0
-        self.ctx.screenshot_reads.clear()
+        if self.ctx.by != "look" or self.ctx.turn > 1:
+            self.ctx.screenshot_reads.clear()
         self._read_wait = 0
         self._gateway_limit = False
         self.ctx.shared_uids.clear()

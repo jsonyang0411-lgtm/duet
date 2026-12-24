@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import time
+from dataclasses import dataclass, field
 
 # The watcher marks bare short replies as implicit before normalizing them into an operator command.
 explicit_card = contextvars.ContextVar("explicit_card", default=True)
@@ -215,9 +216,46 @@ def event_lines(relay, ref, at, count):
         return []
 
 
-def chat(relay, ref, *, observe_page=None):
-    try:
+@dataclass(frozen=True)
+class ChatSnapshot:
+    """One look only. Freeze nested JSON too, never keep unmasked text in logs or a session."""
+    rev: int
+    owner_rev: int
+    _data: str = field(repr=False)
+
+    @classmethod
+    def read(cls, book, relay, ref):
+        from .wechat import RelayError
+
+        # Take the generations *before* the request. An event racing a slow GET must stay visible.
+        rev = owner = 0
+        if book is not None:
+            with book._mutex:
+                rev, owner = version(book._db, ref), version(book._db, "owner")
         body = relay.chat(ref, 30)
+        if not valid_page(body, ref):
+            raise RelayError("机器人没有说这个聊天是谁", 0)
+        return cls(rev, owner, json.dumps(body, ensure_ascii=False))
+
+    def page(self) -> dict:
+        return json.loads(self._data)
+
+
+def valid_page(body, ref):
+    return (isinstance(body, dict) and isinstance(body.get("chat"), dict) and body["chat"].get("ref") == ref
+            and isinstance(body.get("lines"), list) and all(isinstance(line, dict) for line in body["lines"]))
+
+
+def chat(relay, ref, *, observe_page=None):
+    """Live read. Approval and execution checks have no snapshot parameter."""
+    try:
+        return _marker(relay.chat(ref, 30), observe_page)
+    except Exception:
+        return None
+
+
+def _marker(body, observe_page):
+    try:
         if observe_page is not None:
             observe_page(body)
         lines = body["lines"]
@@ -272,9 +310,15 @@ def replace_platform(book, bundle, action, evidence, *, operator=False):
                 break
 
 
-def capture(book, ref, *, observe_page=None):
-    with book._mutex:
-        rev = version(book._db, ref)
+def capture(book, ref, *, observe_page=None, prefetched_page=None):
+    snapshot = isinstance(prefetched_page, ChatSnapshot)
+    if snapshot:
+        rev, prefetched_page = prefetched_page.rev, prefetched_page.page()
+    else:
+        with book._mutex:
+            rev = version(book._db, ref)
+    if prefetched_page is not None:
+        return [rev, _marker(prefetched_page, observe_page) if valid_page(prefetched_page, ref) else None]
     return [rev, chat(book._relay, ref, observe_page=observe_page) if book._relay else None]
 
 
