@@ -409,6 +409,36 @@ class Runtime:
         return result
 
 
+def _windows_lines(api, handle, stopping):
+    """Keep the input pipe idle while the kit imports native extensions.
+
+    This is the only reader. A blocking read on a duplicate of stdin can
+    overlap DLL initialization even though the duplicate has a separate fd.
+    Read only bytes already in the pipe, directly from the Windows handle.
+    """
+    pending = bytearray()
+    while not stopping.is_set():
+        available, _ = api.PeekNamedPipe(handle, 0)
+        if not available:
+            stopping.wait(.02)
+            continue
+        block, error = api.ReadFile(handle, min(available, 65536))
+        if error or not block:
+            return
+        # Both a UTF-8 character and the newline can straddle pipe writes.
+        # Only hand complete frames to the model. Discard a torn tail on EOF.
+        start = 0
+        while True:
+            end = block.find(b"\n", start)
+            if end < 0:
+                pending.extend(block[start:])
+                break
+            pending.extend(block[start:end + 1])
+            yield bytes(pending)
+            pending.clear()
+            start = end + 1
+
+
 def serve():
     parser = argparse.ArgumentParser()
     parser.add_argument("--daemon", type=Path, required=True, metavar="ROOT")
@@ -428,20 +458,31 @@ def serve():
     incoming = queue.Queue(maxsize=1)
     stopping = threading.Event()
 
+    if os.name == "nt":
+        import _winapi
+        import msvcrt
+
     def read():
         # Use a separate FD so idle shutdown never waits for sys.stdin's lock.
         try:
             with os.fdopen(os.dup(sys.stdin.fileno()), "rb") as stream:
-                for line in iter(stream.readline, b""):
+                if os.name == "nt":
+                    lines = _windows_lines(_winapi, msvcrt.get_osfhandle(stream.fileno()), stopping)
+                else:
+                    lines = iter(stream.readline, b"")
+                for line in lines:
                     incoming.put(line)
         except OSError:
             pass  # A broken Windows pipe and EOF both mean the parent is gone.
+        if stopping.is_set():
+            return
         incoming.put(None)
         # Even a stuck native call must not keep the model alive after EOF.
         if not stopping.wait(1):
             os._exit(0)
 
-    threading.Thread(target=read, daemon=True).start()
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
     with protocol:
         while True:
             try:
@@ -465,6 +506,8 @@ def serve():
             except BrokenPipeError:
                 break
     stopping.set()
+    if os.name == "nt":
+        reader.join(timeout=1)
     return 0
 
 

@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -19,7 +20,7 @@ from src.agent.base import Ctx, Registry
 from src.agent.filelock import oscompat
 from src.agent.kinds import OrderKind
 from src.agent.tools import assist_tools
-from tools.assistant import hat_daemon, hat_refresh as store
+from tools.assistant import hat_daemon, hat_refresh as store, hat_runtime
 from tools.claude_relay import draft_context
 
 from test_agent_writes_real_assist import fake_platform_intervals  # noqa: F401
@@ -42,6 +43,12 @@ def event(name):
         print(name, file=file)
 if daemon:
     os.write(1, b"library writes to stdout directly\n")
+    if (root / "late-import").exists():
+        # The host keeps stdin open until it gets a reply. Import a native
+        # module only after the reader has gone back to waiting for input.
+        time.sleep(.1)
+        import sqlite3
+        event("native")
     if (root / "hang").exists():
         event("hung")
         time.sleep(75)
@@ -265,6 +272,65 @@ def test_sku_mismatch_shared_sizes_and_replaced_sku_file(client):
     store.atomic(root / "entries.json", rows)
     row = ask(client, sheet(root))["rows"][0]
     assert not row["ok"] and "确认尺码" in row["note"]
+
+
+def test_windows_reader_only_reads_available_bytes_and_reassembles_unicode():
+    line = '{"photo":"墨蓝色.png"}\n'.encode()
+    first = b"x" * 70000 + b"\n"
+    parts = [first, line[:11], line[11:] + line + b"unfinished"]
+    reads = []
+
+    class Pipe:
+        def PeekNamedPipe(self, handle, size):
+            assert (handle, size) == (91, 0)
+            return len(parts[0]) if parts else 0, 0
+
+        def ReadFile(self, handle, size):
+            assert handle == 91 and 0 < size <= min(len(parts[0]), 65536)
+            reads.append(size)
+            data = parts[0][:size]
+            parts[0] = parts[0][size:]
+            if not parts[0]:
+                parts.pop(0)
+            return data, 0
+
+    class Stop(threading.Event):
+        def wait(self, timeout):
+            assert timeout > 0 and not parts
+            self.set()  # No data: wait for shutdown without a blocking read.
+
+    stop = Stop()
+    assert list(hat_runtime._windows_lines(Pipe(), 91, stop)) == [first, line, line]
+    assert reads[0] == 65536 and stop.is_set()
+
+
+def test_windows_reader_waits_between_requests_and_discards_partial_eof():
+    writes = iter([b"one\n", b"", b"two\npartial", None])
+    stop = threading.Event()
+
+    class Pipe:
+        def PeekNamedPipe(self, handle, size):
+            self.block = next(writes)
+            return len(self.block) if self.block is not None else 1, 0
+
+        def ReadFile(self, handle, size):
+            assert size > 0
+            return self.block or b"", 0
+
+    assert list(hat_runtime._windows_lines(Pipe(), 7, stop)) == [b"one\n", b"two\n"]
+
+
+def test_native_import_with_open_parent_and_large_request(client):
+    root = client.root
+    (root / "late-import").touch()
+    cmd = command(root)
+    opts = dict(json.loads(cmd[5]), padding="蓝色" * 16000)
+    result = client.request(cmd[4], opts, matching(root), 15)
+    assert result and events(root, "native") == 1
+    proc = client.proc
+    assert not proc.stdin.closed and proc.poll() is None
+    assert ask(client, matching(root)) == result
+    assert client.proc is proc and events(root, "native") == 1
 
 
 def test_idle_restarts_and_eof_exits(client):
