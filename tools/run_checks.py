@@ -36,7 +36,8 @@ FAST_GROUPS = (
 )
 FAST_CORE = {f"tests/test_{name}.py" for _, names in FAST_GROUPS for name in names}
 FAST_EXTRA = ("deploy_tools", "source_desktop", "ipc_auth")
-CHANGED_EXTRA = ("web_desktop", "web_lease", "desktop_acceptance", "deploy_assets", *FAST_EXTRA)
+DEPLOY_TESTS = ("deploy_tools", "deploy_audit", "deploy_runtime", "deploy_cutover")
+CHANGED_EXTRA = ("web_desktop", "web_lease", "desktop_acceptance", "deploy_assets", *DEPLOY_TESTS, *FAST_EXTRA)
 
 # Separate the known integration suites first. Balance the rest by LPT using
 # approximate relative costs from pytest --durations (new files fall back to size).
@@ -53,8 +54,9 @@ WEIGHTS = {
 }
 RELATED = {
     "tools/run_checks.py": ("run_checks",),
-    "tools/deploy_assets.py": ("deploy_tools", "deploy_assets"),
-    "tools/deploy_*.py": ("deploy_tools",),
+    "tools/deploy_assets.py": (*DEPLOY_TESTS, "deploy_assets"),
+    "tools/deploy_*.py": DEPLOY_TESTS,
+    "src/agent/watch.py": ("agent_watch", "agent_delegation", "agent_delegation_receipts"),
     "desktop.py": ("web_desktop", "desktop_acceptance", "source_desktop"),
     "src/web/agent_supervisor.py": ("web_desktop", "web_lease", "ipc_auth"),
     "src/web/desktop_*.py": ("web_desktop", "desktop_acceptance", "source_desktop"),

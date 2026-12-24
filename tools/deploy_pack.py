@@ -21,10 +21,17 @@ def bootstrap(out):
     # A self-contained zipapp, even if the old checkout has no verifier.
     script = out / check.BOOTSTRAP
     with zipfile.ZipFile(script, "x", compression=zipfile.ZIP_DEFLATED) as z:
-        z.writestr("__main__.py", "from tools.deploy_apply import main\nraise SystemExit(main())\n")
+        # filelock.load_module reuses webot_oscompat by name. Never import code from the live checkout.
+        z.writestr("__main__.py", "import webot_oscompat\nfrom tools.deploy_apply import main\nraise SystemExit(main())\n")
         z.writestr("tools/__init__.py", "")
-        for name in ("deploy_apply.py", "deploy_assets.py", "probe_source_desktop.py"):
+        for name in ("deploy_apply.py", "deploy_assets.py", "probe_source_desktop.py", "deploy_cutover.py",
+                     "deploy_release.py", "deploy_audit.py", "deploy_runtime.py", "agent_snapshot.py", "snapshot_refs.py"):
             z.write(Path(__file__).with_name(name), "tools/" + name)
+        root = Path(__file__).resolve().parents[1]
+        z.write(root / "src/prm/oscompat.py", "webot_oscompat.py")
+        for name in ("src/__init__.py", "src/chat_vision.py", "src/agent/__init__.py", "src/agent/filelock.py",
+                     "src/agent/settings.py", "src/agent/phones.py"):
+            z.write(root / name, name)
     return check.file_info(script)
 
 
@@ -32,6 +39,8 @@ def handoff(m, sha):
     files = [dict(name=check.MANIFEST, sha256=sha), m["verifier"], m["bundle"]]
     if m["assets"].get("archive"):
         files.append(m["assets"]["archive"])
+    if m.get("desktop"):
+        files.append(m["desktop"])
     checks = "\n".join(
         "if ((Get-FileHash -Algorithm SHA256 -LiteralPath './{name}').Hash -ine '{sha256}') "
         "{{ throw '校验失败 {name}' }}".format(**item) for item in files)
@@ -48,15 +57,21 @@ def handoff(m, sha):
 
 从可信渠道核对本单，把本次文件单独放到同一新目录。使用已有的独立 64 位 Python {m['runtime']['python']} 测试环境。
 在该目录打开普通 PowerShell。现场路径按本机实际值填写，临时目录用独立的本地短路径。
+如用于后续切换，先在本机准备独立 JSON 路径清单，必填 python、relay_db、gateway_config，
+可选 local_env、assets、port。除端口号外均填本机绝对路径，不写密钥。只读核对配置和程序摘要。
+仅验包可留空，但无现场指纹的报告不能用于正式切换。
 
 ~~~powershell
 $ErrorActionPreference = 'Stop'
 {checks}
 $repo = Read-Host '正式助手仓库绝对路径'
 $exe = Read-Host '当前桌面 EXE 绝对路径'
-$cfg = Read-Host '现用 config.json 文件路径，只绑定来源，不读内容'
+$cfg = Read-Host '现用 config.json 文件绝对路径'
+$site = Read-Host '本机 JSON 路径清单绝对路径，仅验包可留空'
+$siteArgs = @()
+if ($site) {{ $siteArgs = @('--site', $site) }}
 $tmp = Read-Host '已存在的独立短临时目录，路径最多 20 个字符'
-{cache_prompt}python -I -B -X utf8 ./{check.BOOTSTRAP} verify --manifest ./{check.MANIFEST} --manifest-sha256 {sha} --repo $repo --live-exe $exe --temp-root $tmp --config-source $cfg{cache_arg}
+{cache_prompt}python -I -B -X utf8 ./{check.BOOTSTRAP} verify --manifest ./{check.MANIFEST} --manifest-sha256 {sha} --repo $repo --live-exe $exe --temp-root $tmp --config-source $cfg{cache_arg} @siteArgs
 if ($LASTEXITCODE -ne 0) {{ throw '未通过，保持旧服务并报告' }}
 ~~~
 
@@ -87,7 +102,7 @@ def pack(args):
     check.require(re.fullmatch("[0-9a-f]{64}", args.expected_live_exe_sha256), "现场 EXE SHA-256 无效")
     check.require(re.fullmatch(r"[\w.-]+", args.expect_host), "设备名无效")
     check.git(repo, "check-ref-format", "--branch", args.branch)
-    check.require(args.scope == "full" or not (args.assets_root or args.previous_manifest),
+    check.require(args.scope == "full" or not (args.assets_root or args.previous_manifest or args.target_exe),
                   "worker 不附带桌面资源")
     check.require(args.scope != "full" or args.assets_root, "full 必须用 --assets-root 指定与目标对应的独立资源")
     check.require(not args.send or args.send == args.expect_host, "发送目标与预期设备不一致")
@@ -115,6 +130,10 @@ def pack(args):
             check.git(mirror, "bundle", "create", str(bundle), ref, "^" + base)
         m["bundle"] = dict(check.file_info(bundle), ref=check.bundle_ref(mirror, bundle, target))
         if args.scope == "full":
+            if args.target_exe:
+                check.file_info(args.target_exe)
+                shutil.copyfile(args.target_exe, stage / check.DESKTOP)
+                m["desktop"] = check.file_info(stage / check.DESKTOP)
             prior = json.loads(args.previous_manifest.read_bytes())["assets"] if args.previous_manifest else None
             m["assets"] = deploy_assets.pack(args.assets_root, stage, prior)
             m["runtime"]["packages"] += ["pywebview", "psutil", "pyperclip", "zstandard", "openai"]
@@ -142,6 +161,8 @@ def send(out, m):
     names = [m["bundle"]["name"], check.BOOTSTRAP]
     if m["assets"].get("archive"):
         names.append(m["assets"]["archive"]["name"])
+    if m.get("desktop"):
+        names.append(check.DESKTOP)
     names.extend([check.MANIFEST, f"webot-update-{m['target'][:7]}.md"])
     for name in names:
         subprocess.run(["tailscale", "file", "cp", "--verbose", "--name", name, str(out / name), "doupi:"],
@@ -161,6 +182,7 @@ def parser():
     p.add_argument("--test", action="append", help="追加目标版本内的 tests/test_*.py，可多次指定")
     p.add_argument("--bundle", type=Path, help="复用已有历史增量，缺省从提交构建")
     p.add_argument("--assets-root", type=Path, help="含 ui/dist 与 native/windows 的目录")
+    p.add_argument("--target-exe", type=Path, help="full 正式切换使用的同版已验桌面 EXE，只验包可省略")
     p.add_argument("--previous-manifest", type=Path, help="与接收端资源缓存对应的上次 full 清单")
     p.add_argument("--send", choices=["doupi"], help="显式选择才通过 Tailscale 发送")
     return p

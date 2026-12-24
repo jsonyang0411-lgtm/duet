@@ -1,4 +1,4 @@
-"""Verify a WeBot delivery offline. No checkout, fetch or optional Git locks in the live repository."""
+"""Verify offline. Cutover and recovery are separate, explicitly confirmed operations."""
 from __future__ import annotations
 
 import argparse
@@ -29,6 +29,7 @@ REPORT_VALID_SECONDS = 24 * 60 * 60
 STEPS = ("lint", "targeted", "parallel")
 MANIFEST = "deploy-manifest.json"
 BOOTSTRAP = "webot-verify.pyz"
+DESKTOP = "webot-desktop.exe"
 
 
 def require(ok, message):
@@ -191,6 +192,8 @@ def preflight(repo, manifest, live_exe):
     require(branch == manifest["branch"], "正式分支不符")
     require(revision(repo, "HEAD") == manifest["base"], "正式仓库基线不符")
     require(not git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all"), "正式仓库不干净")
+    require(all(entry.startswith(b"H ") for entry in git(repo, "ls-files", "-v", "-z").split(b"\0") if entry),
+            "存在忽略变更的索引条目")
     check_added(repo, manifest["added_files"])
     exe = file_info(live_exe)
     require(exe["sha256"] == manifest["expected_live_exe_sha256"], "现场 EXE 摘要不符")
@@ -288,7 +291,9 @@ def validate_report(report, identity, now):
     require(report["completed"] <= now < until and report.get("expires") == until, "验收报告过期或时间异常")
     results = report["results"]
     require(report.get("ok") is True and set(results) == set(STEPS)
-            and all(results[key]["code"] == 0 for key in STEPS), "验收未全部通过")
+            and all(results[key]["code"] == 0 and results[key]["counts"].get("passed", 0) > 0
+                    and not any(results[key]["counts"].get(k) for k in ("failed", "error", "errors"))
+                    for key in STEPS), "验收未全部通过")
     require(report.get("sha256") == digest(encoded({k: v for k, v in report.items() if k != "sha256"})),
             "报告内容有变更")
 
@@ -312,6 +317,9 @@ def verify(args):
     runtime_info = runtime(manifest["runtime"])
     tests = test_files(manifest["targeted_tests"])
     require(file_info(package / BOOTSTRAP) == manifest["verifier"], "引导脚本摘要不符")
+    if "desktop" in manifest:
+        require(manifest["scope"] == "full" and file_info(package / DESKTOP) == manifest["desktop"],
+                "配套桌面程序校验失败")
     name = f"webot-{base[:7]}-to-{target[:7]}.bundle"
     bundle = package / name
     info = manifest["bundle"]
@@ -321,6 +329,9 @@ def verify(args):
     identity = dict(**live, base=base, target=target, tree=manifest["tree"], scope=manifest["scope"],
                     manifest_sha256=args.manifest_sha256, runtime=runtime_info,
                     assets_sha256=digest(encoded(manifest["assets"])), config_source=str(config) if config else None)
+    if getattr(args, "site", None):
+        from tools.deploy_release import binding
+        identity["site"] = binding(args)
     report_path = args.check_report or args.report or package / "verify-report.json"
     if args.check_report:
         previous = json.loads(report_path.read_bytes())
@@ -359,6 +370,8 @@ def verify(args):
             return previous
         results = run_tests(tree, tests)
     require(preflight(repo, manifest, args.live_exe) == live, "验收中现场发生变化")
+    if "site" in identity:
+        require(binding(args) == identity["site"], "验收期间部署配置发生变化")
     if args.save_assets:
         # Recheck delivery bytes instead of trusting files exposed to the test processes.
         args.save_assets.mkdir()
@@ -373,12 +386,19 @@ def verify(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("command", choices=["verify"])
+    parser.add_argument("command", choices=["verify", "cutover", "restore"])
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--manifest-sha256", required=True, help="来自可信交接单的清单摘要")
     parser.add_argument("--repo", required=True, type=Path)
     parser.add_argument("--live-exe", required=True, type=Path)
-    parser.add_argument("--config-source", type=Path, help="仅绑定配置来源路径，不读取配置内容")
+    parser.add_argument("--config-source", type=Path, help="助手 config.json，配合 --site 校验现场指纹")
+    parser.add_argument("--site", type=Path, help="本机路径清单；启用后同时核对配置与外部资源指纹")
+    parser.add_argument("--state-dir", type=Path, help="本机独立受限目录，切换时新建，恢复时使用原目录")
+    parser.add_argument("--confirm-cutover", action="store_true", help="明确同意停写及快进")
+    parser.add_argument("--confirm-restore", action="store_true", help="明确同意停写并成套恢复，保留业务库")
+    parser.add_argument("--accept-compatibility", help="隔离确认增量兼容后给出的本次证据摘要")
+    parser.add_argument("--reviewed-send", action="append", default=[], help="逐项核过的新增 send_id 的 SHA-256，可多次给出")
+    parser.add_argument("--operator-seconds", type=float, help="独立计量的人工操作秒数，未提供时记为未计时")
     parser.add_argument("--asset-cache", type=Path, help="包含 ui/dist 和 native/windows 的已验资源根")
     parser.add_argument("--save-assets", type=Path, help="full 验收通过后另存独立资源副本供下次增量使用")
     parser.add_argument("--temp-root", type=Path, help="已有的独立短临时目录")
@@ -386,6 +406,23 @@ def main(argv=None):
     report.add_argument("--report", type=Path, help="默认在包旁新建 verify-report.json")
     report.add_argument("--check-report", type=Path, help="复核报告与当前现场，仅核验，不重跑测试")
     args = parser.parse_args(argv)
+    if args.command != "verify":
+        if not (args.site and args.state_dir and args.config_source):
+            parser.error("切换与恢复要求 --site、--config-source、--state-dir")
+        if (args.save_assets or args.report or args.confirm_cutover and args.command != "cutover"
+                or (args.confirm_restore or args.accept_compatibility) and args.command != "restore"
+                or args.reviewed_send and not args.accept_compatibility):
+            parser.error("确认开关或验收参数与当前命令不符")
+        from tools.deploy_cutover import run
+        try:
+            print(json.dumps(run(args), ensure_ascii=False, allow_nan=False))
+        except Exception as exc:
+            # No raw records, secret-bearing subprocess output or site paths in handoff logs.
+            message = str(exc) if type(exc) is ValueError or type(exc).__name__ == "_Blocked" else type(exc).__name__
+            parser.exit(1, f"部署阻断 {message}。保留现场，按状态目录核对恢复步骤。\n")
+        return 0
+    if args.confirm_cutover or args.confirm_restore or args.accept_compatibility or args.state_dir or args.reviewed_send:
+        parser.error("verify 不接受停写和恢复参数")
     try:
         result = verify(args)
     except (ValueError, OSError, KeyError, TypeError, ET.ParseError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
