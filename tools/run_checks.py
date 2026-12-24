@@ -16,11 +16,28 @@ import tempfile
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LINT = ("tests/test_repo_invariants.py", "tests/test_agent_reads_playbook.py")
 SLOW = {"tests/test_sample_site_flow.py", "tests/test_agent_writes_real_assist.py"}
+
+# Measured seconds per group on the six-worker Mac run at 17c8e57. Keep the
+# two desktop integration runs apart and put new suites on the lightest shard.
+FAST_GROUPS = (
+    (12.39, ("agent_daily", "web_lease")),
+    (11.41, ("agent_autonomy", "agent_chat_reuse", "agent_fast_tools", "agent_writes_who",
+             "agent_scheduler", "agent_send_target", "run_checks")),
+    (18.40, ("agent_hat_daemon", "agent_llm", "agent_reads_playbook", "agent_send_gate_fixes", "repo_invariants")),
+    (16.25, ("agent_delegation", "agent_llm_perf", "agent_llm_stream", "agent_product_catalog", "agent_writes_bundle")),
+    (17.98, ("agent_p13_router", "agent_send_gate", "agent_writes", "agent_writes_door", "desktop_acceptance")),
+    (18.20, ("web_desktop",)),
+)
+FAST_CORE = {f"tests/test_{name}.py" for _, names in FAST_GROUPS for name in names}
+FAST_EXTRA = ("deploy_tools", "source_desktop", "ipc_auth")
+CHANGED_EXTRA = ("web_desktop", "web_lease", "desktop_acceptance", "deploy_assets", *FAST_EXTRA)
+
 # Separate the known integration suites first. Balance the rest by LPT using
 # approximate relative costs from pytest --durations (new files fall back to size).
 SEEDS = (*sorted(SLOW), "tests/test_agent_p85_speed.py", "tests/test_agent_bench.py")
@@ -32,19 +49,39 @@ WEIGHTS = {
     "agent_deck_execute": 6, "agent_deck_preview": 5, "agent_xhs_samples": 4,
     "agent_llm": 4, "agent_llm_stream": 4, "agent_p11_links": 4, "agent_handcards": 4,
     "agent_metrics": 4, "agent_writes_platform": 4, "agent_writes_real_assist": 2,
+    "deploy_tools": 6, "web_desktop": 18, "desktop_acceptance": 9, "web_lease": 5,
 }
 RELATED = {
     "tools/run_checks.py": ("run_checks",),
+    "tools/deploy_assets.py": ("deploy_tools", "deploy_assets"),
+    "tools/deploy_*.py": ("deploy_tools",),
+    "desktop.py": ("web_desktop", "desktop_acceptance", "source_desktop"),
+    "src/web/agent_supervisor.py": ("web_desktop", "web_lease", "ipc_auth"),
+    "src/web/desktop_*.py": ("web_desktop", "desktop_acceptance", "source_desktop"),
+    "src/web/*.py": ("web_desktop", "desktop_acceptance"),
+    "src/agent/watch_instance.py": ("agent_daily", "agent_delegation", "web_desktop", "web_lease",
+                                    "desktop_acceptance", "ipc_auth"),
+    "src/agent/delegation.py": ("agent_delegation", "ipc_auth"),
+    "src/agent/daily.py": ("agent_daily", "ipc_auth"),
     "src/agent/router.py": ("agent_p13_router", "agent_fast_tools"),
     "src/agent/llm.py": ("agent_llm", "agent_llm_stream", "agent_llm_perf"),
     "tools/assistant/product_catalog.py": ("agent_product_catalog", "agent_reads"),
     "tools/assistant/chat_format.py": ("agent_chat_reuse", "agent_reads"),
     "tools/assistant/hat_daemon.py": ("agent_hat_daemon",),
     "tools/assistant/hat_runtime.py": ("agent_hat_daemon",),
+    "tools/assistant/bench_hat_daemon.py": ("agent_hat_daemon", "agent_hat_diagnose"),
+    "tools/claude_relay/draft_context.py": ("agent_hat_daemon", "agent_hat_diagnose"),
 }
 
 
-def files(all_tests=False):
+def present(names):
+    return {f"tests/test_{name}.py" for name in names if (ROOT / "tests" / f"test_{name}.py").is_file()}
+
+
+def files(all_tests=False, *, fast=False):
+    if fast:
+        # Missing mandatory core files must fail the run, never silently disappear.
+        return sorted(FAST_CORE | present(FAST_EXTRA))
     patterns = ("**/test_*.py", "**/*_test.py") if all_tests else (
         "test_repo_invariants.py", "test_agent*.py", "test_sample_site*.py", "test_run_checks.py")
     return sorted({p.relative_to(ROOT).as_posix() for pattern in patterns
@@ -63,15 +100,17 @@ def changes(ref):
 def changed_targets(paths, active):
     """A single unmapped edit broadens the run. Keep explicitly touched slow tests too."""
     selected = set(LINT)
+    available = set(active) | present(CHANGED_EXTRA)
     fallback = not paths
     for path in paths:
         if path.startswith("tests/") and Path(path).match("test_*.py") and (ROOT / path).is_file():
             selected.add(path)
             continue
-        names = RELATED.get(path, ())
+        # More specific patterns precede their directory defaults in RELATED.
+        names = next((names for pattern, names in RELATED.items() if fnmatchcase(path, pattern)), ())
         if not names and path.startswith("src/agent/") and path.endswith(".py"):
             names = ("agent_" + Path(path).stem,)
-        matches = {"tests/test_" + name + ".py" for name in names} & set(active)
+        matches = {"tests/test_" + name + ".py" for name in names} & available
         if not matches:
             fallback = True
         selected.update(matches)
@@ -80,7 +119,7 @@ def changed_targets(paths, active):
     return sorted(selected)
 
 
-def shards(targets, workers):
+def shards(targets, workers, *, fast=False):
     if workers == 1:
         return [targets]
     # pytest exits 5 when a module-level importorskip (or conftest's browser
@@ -90,6 +129,11 @@ def shards(targets, workers):
                 re.search(rb"(?m)^(?:\w+\s*=\s*)?pytest\.(?:importorskip|skip)\(", (ROOT / p).read_bytes())}
     groups = [[] for _ in range(min(max(1, len(targets) - len(optional)), workers))]
     loads = [0.0] * len(groups)
+    if fast and len(groups) == len(FAST_GROUPS):
+        for i, (seconds, names) in enumerate(FAST_GROUPS):
+            groups[i].extend(f"tests/test_{name}.py" for name in names)
+            loads[i] = seconds
+        targets = sorted(set(targets) - FAST_CORE)
 
     def weight(path):
         return WEIGHTS.get(Path(path).stem[5:]) or max(.15, (ROOT / path).stat().st_size / 16000)
@@ -147,7 +191,7 @@ def main(argv=None):
     parser.add_argument("--lint", action="store_true", help="Executable invariants only")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--all", action="store_true", help="Entire tests/ directory")
-    mode.add_argument("--fast", action="store_true", help="Skip browser and real-assist integration")
+    mode.add_argument("--fast", action="store_true", help="Only the core regression subset and selected phase tests")
     mode.add_argument("--changed", nargs="?", const="HEAD", metavar="REF", help="Affected tests plus invariants")
     parallel = parser.add_mutually_exclusive_group()
     parallel.add_argument("--workers", default="auto", help="auto (up to 6), or a positive integer")
@@ -168,8 +212,15 @@ def main(argv=None):
         except (OSError, subprocess.CalledProcessError) as error:
             parser.error(str(error))
     elif args.fast:
-        targets = sorted(set(targets) - SLOW)
-    return run(shards(targets, 1 if args.serial else workers), targets if args.all else None)
+        core = files(fast=True)
+        missing = [path for path in core if not (ROOT / path).is_file()]
+        if missing:
+            parser.error("missing --fast tests: " + ", ".join(missing))
+        skipped = set(targets) - set(core)
+        print(f"--fast runs only the core subset ({len(core)} files). Skipped {len(skipped)} default files "
+              f"including {len(skipped & SLOW)} slow integration files.", flush=True)
+        targets = core
+    return run(shards(targets, 1 if args.serial else workers, fast=args.fast), targets if args.all else None)
 
 
 if __name__ == "__main__":
