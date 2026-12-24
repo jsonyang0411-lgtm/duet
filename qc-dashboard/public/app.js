@@ -473,11 +473,13 @@ import {
     document.querySelector('#table-overview tbody').innerHTML = (noAssist ? [total] : overviewRows)
       .map((r) => {
         const cls = r.highlight === 'total' ? 'row-total' : r.highlight === 'main' ? 'row-main' : r.highlight === 'sub' ? 'row-sub' : '';
+        const pending = r.detailOrd != null || r.detailGmv != null || r.detailNetRoi != null;
+        const note = pending ? '<span class="roi-detail">明细差额 · 待核对</span>' : '';
         const highRefund = !stale && meta.sections?.boost?.status !== 'error' && Number(r.refundRate) >= 35;
         const roiDetail = r.payRoi === undefined ? '' : `<span class="roi-detail ${highRefund ? 'danger' : ''}">支付 ROI ${fmt(r.payRoi)} · 1h 退款率 ${r.refundRate == null ? '-' : `${fmt(r.refundRate, 1)}%`}${highRefund ? ' · 退款率高 · 建议关' : ''}</span>`;
         return `
           <tr class="${cls}">
-            <td>${esc(r.label)}</td>
+            <td>${esc(r.label)}${note}</td>
             <td class="num">${fmt(r.cost)}</td>
             <td class="num">
               <div class="share-bar-wrap">
@@ -485,9 +487,9 @@ import {
                 <span>${r.share == null ? '-' : fmt(r.share, 1) + '%'}</span>
               </div>
             </td>
-            <td class="num">${fmtInt(r.ord)}</td>
-            <td class="num">${fmt(r.gmv)}</td>
-            <td class="num">${r.netRoi === null ? '-' : fmt(r.netRoi)}${roiDetail}</td>
+            <td class="num">${fmtInt(r.ord ?? r.detailOrd)}</td>
+            <td class="num">${fmt(r.gmv ?? r.detailGmv)}</td>
+            <td class="num">${fmt(r.netRoi ?? r.detailNetRoi)}${roiDetail}</td>
           </tr>
         `;
       })

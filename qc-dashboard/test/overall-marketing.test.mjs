@@ -214,3 +214,19 @@ test('复盘只保存原值和完整挂载顺序，缺净额不按净 ROI 倒推
   assert.equal(snapshot.recap.videos.complete, false);
   assert.ok(!('opsLog' in snapshot.recap));
 });
+
+test('乘方汇总暂不一致时，画面与素材独立展示扣除调控后的明细，正式数值保持缺失', t => {
+  const plan = { scene: 'overall', rows: [planRow(coreStats)] };
+  const metrics = (payOrderCount, payOrderGmvYuan, netOrderAmountYuan) =>
+    ({ payOrderCount, payOrderGmvYuan, netOrderAmountYuan });
+  const room = { basic: { costYuan: 10 }, overall: metrics(3, 240, 180), assist: metrics(1, 40, 30) };
+  const video = { materialId: '1', basic: { costYuan: 2 }, overall: metrics(1, 12, 12), assist: metrics(1, 12, 12) };
+  const run = (complete = true) => collectSnapshot(t, plan, [video], room, complete).overviewRows.slice(2, 4);
+  const values = row => [row.detailOrd, row.detailGmv, row.detailNetRoi];
+  const rows = run();
+  assert.deepEqual(rows.map(values), [[2, 200, 15], [0, 0, 0]]);
+  for (const row of rows) assert.deepEqual([row.ord, row.gmv, row.netRoi], [null, null, null]);
+  video.assist = metrics(2, null, 14);
+  assert.deepEqual(run().map(values), [[2, 200, 15], [null, null, undefined]]);
+  for (const row of run(false)) assert.ok(values(row).every(n => n == null));
+});

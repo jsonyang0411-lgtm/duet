@@ -216,7 +216,30 @@ function classifyHeat(row, materialsComplete) {
   return row.materials[0].kind === 'room' ? '放量·画面' : '叠投';
 }
 
-// 乘方分项没有直接的基础成交字段。只展示与计划整体和主计划两套合计都相符的差额。
+// 两套合计尚未对齐时，单独提供明细差额给看板，正式成交和复盘数据保持原口径。
+function pendingSales(rows, cost, confirmed) {
+  const fields = {};
+  function sumDiff(key) {
+    const valid = key === 'payOrderCount' ? Number.isSafeInteger : Number.isFinite;
+    let sum = 0;
+    for (const row of rows) {
+      const all = row.overall?.[key], assist = row.assist?.[key];
+      if (!valid(all) || !valid(assist) || assist < 0 || all < assist) return null;
+      sum = add(sum, difference(all, assist));
+    }
+    return sum;
+  }
+  if (confirmed.ord == null) fields.detailOrd = sumDiff('payOrderCount');
+  if (confirmed.gmv == null) fields.detailGmv = sumDiff('payOrderGmvYuan');
+  if (confirmed.netRoi == null && cost > 0) {
+    const net = sumDiff('netOrderAmountYuan');
+    const paid = confirmed.gmv ?? fields.detailGmv;
+    if (net != null && (paid == null || net <= paid)) fields.detailNetRoi = ratio(net, cost);
+  }
+  return fields;
+}
+
+// 乘方分项没有直接的基础成交字段。正式数值必须与计划整体和主计划两套合计都相符。
 function splitMainSales(stats, videos) {
   if (!videos?.complete || !videos.liveRoom || !Array.isArray(videos.rows)) return {};
   const cents = n => Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : null;
@@ -761,6 +784,14 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
       highlight: 'assist',
     },
   ];
+  if (isOverallScene && videos?.complete && !videos.scopeConflict && videos.liveRoom && Array.isArray(videos.rows)) {
+    for (const [i, rows] of [[2, [videos.liveRoom]], [3, videos.rows]]) {
+      const row = overviewRows[i];
+      if (row.ord == null || row.gmv == null || row.netRoi == null) {
+        Object.assign(row, pendingSales(rows, row.cost, row));
+      }
+    }
+  }
 
   // 无场次标签的旧流水沿用上次快照的场次，不能带到新场。
   const existing = readJsonFile(LOGS_PATH);
