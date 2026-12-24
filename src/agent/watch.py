@@ -1656,7 +1656,8 @@ class Watcher(ConsoleDoor, Marking):
         why = router_mod.escalation(session) if route.track == router_mod.FAST and error is None else ""
         if why:                                                     # (P13: the fast track gave up: nothing of it shown, run deep)
             voided = self._void_session(session, router_mod.ESCALATE_WHY)
-            self.log(f"看聊天 {ref[:4]}… 快速处理转完整处理（{why}）：作废 {voided} 项，重新完整看一遍")
+            reason = "model" if why.startswith("model:") else why  # free-form reasons stay out of the log
+            self.log(f"看聊天 {ref[:4]}… 快速处理转完整处理（{reason}）：作废 {voided} 项，重新完整看一遍")
             self._mark_meter(route=router_mod.ESCALATED)
             session, error = self._turn(text, ref, "look", add=True)
         if (error is None and not spoke and kind == "group" and group_naming.nameless(name)
@@ -1829,9 +1830,10 @@ class Watcher(ConsoleDoor, Marking):
         live_status.stage("reading", track=route.track if route else "deep")
         registry, client, more = self.registry, self._background_client(), {}
         if route is not None and route.track == router_mod.FAST:
-            registry = router_mod.FastRegistry(self.registry)
+            routing = settings_mod.router_of(self.settings)
+            registry = router_mod.FastRegistry(self.registry, prune_tools=routing["prune_tools"])
             client = router_mod.FastClient(router_mod.fast_client(client, self.settings), registry)
-            more = {"max_steps": int(settings_mod.router_of(self.settings)["fast_max_steps"])}
+            more = {"max_steps": int(routing["fast_max_steps"])}
         session = Session(self.settings, registry, client, self.proposals, say=self._tool_line,
                           notify=lambda text, files, level="need_decision", c=context: self._queue_notice_for(c, text, files, level),
                           scope=lambda chat, scope, why, c=context: self._queue_mark_for(c, chat, scope, why), **more)

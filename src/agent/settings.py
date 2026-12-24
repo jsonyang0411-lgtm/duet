@@ -93,7 +93,7 @@
                                   # 直播价 other than 日常价 × ``live_discount`` floored, a 佣金 other than the shop's
                                   # ``commission_pct`` %, zero and unknown quantities (``min_stock`` is legacy only)
                                   # ``native``: LibreOffice renders the review pictures when it is installed
-      "router": {"enabled": true, "fast_thinking": "low", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
+      "router": {"enabled": true, "prune_tools": true, "fast_thinking": "low", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
                  "deep_words": [], "fast_max_chars": 40},
                                   # P13: the fast / deep tracks of a look at a chat (router.py): plain greetings, sizes, stock,
                                   # the standard commission, the 货盘, a waybill go ``fast`` (thinking ``fast_thinking``, at
@@ -207,7 +207,7 @@ DEFAULTS = {**chat_vision.DEFAULTS, "catalog_fresh_hours": 24, "auto_name_group"
             "critic_max_retries": 2,
             "critic": {"enabled": True, "min_picture_px": 40, "live_discount": 0.9, "commission_pct": 25.0, "min_stock": 15,
                        "render_sec": 120.0, "native": True},
-            "router": {"enabled": True, "fast_thinking": "low", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
+            "router": {"enabled": True, "prune_tools": True, "fast_thinking": "low", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
                        "deep_words": [], "fast_max_chars": 40},
             "readonly_browser": {"allowed_domains": []},
             "pipeline": {"enabled": False, "poll_sec": 60, "batch_size": 5, "check_hours": 6,
@@ -682,8 +682,9 @@ def check_router(section: Any) -> None:
     unknown = sorted(set(section) - set(ROUTER_DEFAULTS))
     if unknown:
         raise SettingsError(f"{where} 里有不认识的项：{'、'.join(unknown)}")
-    if "enabled" in section and not isinstance(section["enabled"], bool):
-        raise SettingsError(f"{where}.enabled 要是 true 或 false")
+    for flag in ("enabled", "prune_tools"):
+        if flag in section and not isinstance(section[flag], bool):
+            raise SettingsError(f"{where}.{flag} 要是 true 或 false")
     if section.get("fast_thinking", ROUTER_DEFAULTS["fast_thinking"]) not in THINKING_LEVELS:
         raise SettingsError(f"{where}.fast_thinking 只能是 off（不想，最快）、low（少想一点）或 default（跟平时一样）")
     _int(section.get("fast_max_steps"), 4, 2, 20, "router.fast_max_steps")

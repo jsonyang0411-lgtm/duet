@@ -92,7 +92,7 @@ _PLACEHOLDER = re.compile(r"^〈手机[0-9]+〉$")
 
 
 def _call_args(name, args):
-    return {} if name in ("readonly_sandbox", "readonly_browser") else log_args(args)
+    return {} if name in ("readonly_sandbox", "readonly_browser", "escalate_to_deep") else log_args(args)
 
 
 def log_args(args: Any) -> Any:

@@ -611,7 +611,14 @@ def collect(candidate: Dict[str, Any], n: int, settings: Any, watcher: Any, rela
         failed = f"{type(error).__name__}：{' '.join(str(getattr(error, 'text', error)).split())[:200]}"
     used = {k: sum(c["usage"][k] for c in calls if "usage" in c) for k in PRICE_KEYS}
     model_sec = sum(float(c["sec"]) for c in calls)
-    tools, tool_errors = _steps(session.steps_file) if session is not None else ({}, 0)
+    # The final answer belongs to the last session. A fast-to-deep handoff
+    # (including the tool which triggered it) spans two distinct step logs.
+    tools, tool_errors = {}, 0
+    for path in dict.fromkeys(turn.steps_file for turn, _ in sessions if turn is not None):
+        counts, errors = _steps(path)
+        for name, count in counts.items():
+            tools[name] = tools.get(name, 0) + count
+        tool_errors += errors
     rows = metrics_mod.read(settings)
     records = list(getattr(relay, "records", []))
     admin = str(getattr(watcher, "admin_ref", "") or "")
