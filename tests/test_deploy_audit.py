@@ -108,6 +108,196 @@ def _job(site, state="done", delivered=0, refused=1, kind="admin"):
                   " VALUES('secret-chat','secret-sender','secret-body',?,1,?,?,?)", state, delivered, refused, kind)
 
 
+def _waiting_poll(site, op="login_check", **changes):
+    """A fresh, closed, immediately eligible relay.submit() with no worker activity."""
+    if op == "login_check":
+        chat, text = "prm:login-check", "看一眼抖店和千帆还登录着没有"
+        meta = {"op": op}
+    else:
+        chat, text = "prm:buyin-inbox", "读抖音百应私信（精选联盟）"
+        meta = dict(op=op, cursor="secret-cursor", limit=50)
+    now = changes.get("created_at", time.time())
+    values = dict(chat_id=chat, sender_id=chat, text=text, status="pending", created_at=now, ready_at=now,
+                  kind="prm", input_closed=1, meta=json.dumps(meta, ensure_ascii=False))
+    values.update(changes)
+    with closing(sqlite3.connect(site[1])) as db, db:
+        return db.execute("INSERT INTO relay_jobs(" + ",".join(values) + ") VALUES(" +
+                          ",".join("?" * len(values)) + ")", tuple(values.values())).lastrowid
+
+
+def _poll(site, op="buyin_inbox", **changes):
+    if op == "login_check":
+        result = dict(op=op, platforms={"dy": "ok", "xhs": "ok"})
+    else:
+        result = dict(op=op, stopped=None, summary=dict(conversations=0, messages=0, drafts=0, recorded=0,
+                      unmatched=0, failed=0, skipped=0, invited=0, contacts=0, others_contacts=0, typed_contacts=0))
+    values = dict(status="done", created_at=1, result_text=json.dumps(result),
+                  result_json='{"duration_s": 0.5}', claimed_at=2, heartbeat_at=2, finished_at=3)
+    values.update(changes)
+    return _waiting_poll(site, op, **values)
+
+
+def test_waiting_polls_are_not_receipts_and_keep_their_original_ids(tmp_path):
+    site = seed(tmp_path)
+    _job(site)
+    before = audit(*site)
+    since = time.time() - 1
+    login = _waiting_poll(site)
+    inbox = _waiting_poll(site, "buyin_inbox")
+    with pytest.raises(ValueError):
+        audit(*site)
+    token = frozen(*site[:2])
+    pending = json.loads(json.dumps(audit(*site, waiting_since=since)))
+    assert frozen(*site[:2]) == token and "secret" not in json.dumps(pending)
+    assert pending["waiting_prm"] == {str(login): "login_check", str(inbox): "buyin_inbox"}
+    assert pending["summary"]["waiting_prm"] == 2
+    assert pending["summary"]["delivery_refused"] == before["summary"]["delivery_refused"]
+    assert pending["records"] == before["records"] and not pending["prm_poll_ops"]
+    assert not compare(before, pending, allow_prm_polls=True)["new_records"]
+    with pytest.raises(ValueError):
+        compare(before, pending)
+    _sql(site[1], "UPDATE relay_jobs SET status='done', claimed_at=created_at, heartbeat_at=created_at,"
+                  "finished_at=created_at,result_text=?,result_json=?,progress=? WHERE id=?",
+         '{"op":"login_check","platforms":{"dy":"ok","xhs":"ok"}}', '{"duration_s":0.1}',
+         '{"steps":0,"doing":"看抖店、千帆还登录着没有","plan":""}', login)
+    settled = audit(*site, waiting_since=since)
+    assert settled["prm_poll_ops"] == {str(login): "login_check"}
+    assert settled["waiting_prm"] == {str(inbox): "buyin_inbox"}
+    assert compare(pending, settled, allow_prm_polls=True)["new_records"] == {"relay_jobs": 1}
+    _sql(site[1], "DELETE FROM relay_jobs WHERE id=?", inbox)
+    _poll(site)
+    with pytest.raises(ValueError):
+        compare(pending, audit(*site), allow_prm_polls=True)
+
+
+@pytest.mark.parametrize("since", [True, 0, -1, "1", float("nan"), float("inf"), 1e20])
+def test_waiting_requires_real_pause_time(tmp_path, since):
+    with pytest.raises(ValueError):
+        audit(*seed(tmp_path), waiting_since=since)
+
+
+@pytest.mark.parametrize("change", [
+    dict(created_at=1), dict(created_at=1e20), dict(ready_at=None), dict(ready_at=1), dict(held_until=1),
+    dict(kind="admin"), dict(chat_id="secret"), dict(sender_id="secret"), dict(text="secret"),
+    dict(project="secret"), dict(session_id="secret"), dict(claimed_at=1), dict(heartbeat_at=1),
+    dict(finished_at=1), dict(cancel_requested=1), dict(input_closed=0), dict(input_upto=1),
+    dict(delivered=0), dict(delivery_refused=1), dict(result_text="secret"), dict(result_json='{"duration_s":0}'),
+    dict(progress_sent_at=1), dict(progress_sent="secret"), dict(progress='{"steps":0}'), dict(status="running"),
+    dict(meta='{"op":"login_check","extra":1}'), dict(meta='{"op":"login_check","op":"login_check"}'),
+    dict(op="buyin_inbox", meta='{"op":"buyin_inbox","cursor":null,"limit":50.0}'),
+    dict(op="buyin_inbox", meta='{"op":"buyin_inbox","cursor":NaN,"limit":50}'),
+    dict(op="buyin_inbox", meta=json.dumps(dict(op="buyin_inbox", cursor="x" * 4000, limit=50))),
+    dict(op="platform_execute"),
+])
+def test_waiting_blocks_nonstandard_or_claimed_jobs(tmp_path, change):
+    site = seed(tmp_path)
+    _waiting_poll(site, **change)
+    with pytest.raises(ValueError) as error:
+        audit(*site, waiting_since=1)
+    assert "secret" not in str(error.value)
+
+
+def test_waiting_never_waives_duplicate_or_unrelated_work(tmp_path):
+    site = seed(tmp_path)
+    _waiting_poll(site)
+    _waiting_poll(site)
+    with pytest.raises(ValueError):
+        audit(*site, waiting_since=1)
+    _sql(site[1], "DELETE FROM relay_jobs WHERE id=2")
+    _send(site, "secret", state="queued")
+    with pytest.raises(ValueError):
+        audit(*site, waiting_since=1)
+
+
+@pytest.mark.parametrize("table, values", [
+    ("relay_files", "1,1,'secret','secret',1"),
+    ("relay_outfiles", "1,1,'secret','secret',1,'secret'"),
+    ("relay_operator_files", "1,1,'secret','secret',1,'secret'"),
+    ("relay_followups", "1,1,'secret',1"),
+    ("relay_asks", "1,1,'secret','secret','secret','expired',1,1,1,0,0"),
+])
+def test_waiting_and_done_require_no_associated_io(tmp_path, table, values):
+    site = seed(tmp_path)
+    before = audit(*site)
+    _waiting_poll(site)
+    _sql(site[1], f"INSERT INTO {table} VALUES({values})")
+    with pytest.raises(ValueError):
+        audit(*site, waiting_since=1)
+    _sql(site[1], "DELETE FROM relay_jobs")
+    _poll(site, id=1)
+    with pytest.raises(ValueError):
+        compare(before, audit(*site), allow_prm_polls=True)
+
+
+def test_only_explicitly_allow_empty_added_polls(tmp_path):
+    args = seed(tmp_path)
+    _job(args)
+    before = audit(*args)
+    before.pop("prm_polls")  # journal written by the original verifier
+    _poll(args)
+    _poll(args, "login_check")
+    after = json.loads(json.dumps(audit(*args)))
+    assert "secret" not in json.dumps(after)
+    assert set(after["prm_polls"]) == {"2", "3"}
+    assert compare(before, after, allow_prm_polls=True)["new_records"] == {"relay_jobs": 2}
+    with pytest.raises(ValueError):
+        compare(before, after)
+    with pytest.raises(ValueError):
+        compare(before, after, allow_prm_polls=1)
+    after["records"]["relay_jobs"]["2"][1] = "drift"
+    with pytest.raises(ValueError):
+        compare(before, after, allow_prm_polls=True)
+    _sql(args[1], "UPDATE relay_jobs SET text='edited' WHERE id=1")
+    with pytest.raises(ValueError):
+        compare(before, audit(*args), allow_prm_polls=True)
+
+
+@pytest.mark.parametrize("change", [
+    dict(chat_id="other"), dict(sender_id="other"), dict(kind="admin"), dict(op="platform_execute"),
+    dict(text="secret"), dict(project="secret"), dict(session_id="secret"), dict(ready_at=None),
+    dict(held_until=1), dict(input_upto=1), dict(claimed_at=None), dict(heartbeat_at=4),
+    dict(progress='{"steps":0,"doing":"secret","plan":""}'), dict(progress_sent_at=1),
+    dict(cancel_requested=1), dict(input_closed=0), dict(status="running"), dict(status="failed"),
+    dict(status="lost"), dict(delivered=0), dict(delivery_refused=1), dict(result_text="invalid"),
+    dict(result_json='{"duration_s": 1, "error":"secret"}'), dict(result_json='{"duration_s":NaN}'),
+    dict(result_text='{"op":"buyin_inbox","summary":{},"stopped":null}'),
+    dict(op="login_check", result_text='{"op":"login_check","platforms":{}}'),
+    dict(op="login_check", result_text='{"op":"login_check","platforms":{"dy":"busy","xhs":"ok"}}'),
+    dict(op="login_check", result_text='{"op":"login_check","platforms":{"dy":"ok","xhs":"ok","z":"ok"}}'),
+    dict(op="login_check", result_text='{"op":"login_check","platforms":{"dy":"busy","dy":"ok","xhs":"ok"}}'),
+])
+def test_reject_unverified_polls_even_among_valid_polls(tmp_path, change):
+    args = seed(tmp_path)
+    before = audit(*args)
+    _poll(args)
+    _poll(args, **change)
+    with pytest.raises(ValueError) as error:
+        compare(before, audit(*args), allow_prm_polls=True)
+    assert "secret" not in str(error.value)
+
+
+@pytest.mark.parametrize("key", ["messages", "contacts", "drafts", "failed", "skipped", "typed_contacts",
+                                  "others_contacts", "recorded", "conversations", "invited", "unmatched",
+                                  "stopped", "extra", "boolean", "missing"])
+def test_buyin_poll_must_be_empty_and_complete(tmp_path, key):
+    args = seed(tmp_path)
+    before = audit(*args)
+    _poll(args)
+    with closing(sqlite3.connect(args[1])) as db:
+        result = json.loads(db.execute("SELECT result_text FROM relay_jobs").fetchone()[0])
+    if key == "stopped":
+        result["stopped"] = {"verdict": "cancelled"}
+    elif key == "boolean":
+        result["summary"]["messages"] = False
+    elif key == "missing":
+        del result["summary"]["failed"]
+    else:
+        result["summary"][key] = 1
+    _sql(args[1], "UPDATE relay_jobs SET result_text=?", json.dumps(result))
+    with pytest.raises(ValueError):
+        compare(before, audit(*args), allow_prm_polls=True)
+
+
 def test_snapshot_includes_wal_and_all_rows_without_external_db(tmp_path):
     home, relay, config, assistant = seed(tmp_path)
     before = frozen(home, relay)

@@ -136,13 +136,17 @@ def frozen(home: Path, relay_db: Path) -> dict:
     return fingerprints
 
 
-def _json(path):
+def _json_object(raw):
     def unique(pairs):
         _require(len(pairs) == len(dict(pairs)), "配置或状态 JSON 存在重复字段")
         return dict(pairs)
-    data = json.loads(_file(path).read_text("utf-8-sig"), object_pairs_hook=unique)
+    data = json.loads(raw, object_pairs_hook=unique)
     _require(isinstance(data, dict), "配置或状态格式错误")
     return data
+
+
+def _json(path):
+    return _json_object(_file(path).read_text("utf-8-sig"))
 
 
 def _gateway_values(path):
@@ -277,21 +281,110 @@ def _agent(db, records, summary, until):
         records[name] = {str(r["_number"]): _hash(tuple(r)) for r in _rows(db, name)}
 
 
-def _jobs(db, records, summary):
+_EMPTY_INBOX = frozenset("conversations messages drafts recorded unmatched failed skipped invited contacts "
+                         "others_contacts typed_contacts".split())
+_POLL_INPUT = {
+    # 17c8e57: PrmService.sweep_buyin, PageAlerts.sweep_login and _platform_heartbeat.
+    "buyin_inbox": ("prm:buyin-inbox", "读抖音百应私信（精选联盟）", "读百应私信"),
+    "login_check": ("prm:login-check", "看一眼抖店和千帆还登录着没有", "看抖店、千帆还登录着没有"),
+}
+
+
+def _prm_poll(row, now):
+    """Recognize a pristine scheduled input or its completed, reduced empty result. Never a raw answer."""
+    if row["kind"] != "prm" or row["status"] not in ("done", "pending"):
+        return None
+    try:
+        meta = _json_object(row["meta"])
+        op = meta.get("op")
+        if op not in _POLL_INPUT:
+            return None
+        chat, text, doing = _POLL_INPUT[op]
+        created = row["created_at"]
+        # relay.submit(settle_sec=0) sets ready_at to created_at. The initial delivered=1
+        # is a schema default, not a receipt. No PRM job carries a project or session.
+        if not (row["id"] > 0 and row["chat_id"] == row["sender_id"] == chat and row["text"] == text
+                and 0 < created <= now and row["ready_at"] == created and row["held_until"] is None
+                and row["input_closed"] == 1 and row["input_upto"] == row["cancel_requested"] == 0
+                and row["project"] == "" and row["session_id"] is None and row["delivered"] == 1
+                and row["delivery_refused"] == 0 and row["progress_sent_at"] is None and row["progress_sent"] == ""):
+            return None
+        if op == "login_check":
+            if meta != {"op": op}:
+                return None
+        else:
+            # platforms.im_cursor accepts bounded opaque JSON, including null.
+            if (set(meta) != {"op", "limit", "cursor"} or type(meta["limit"]) is not int or meta["limit"] != 50
+                    or meta["cursor"] == ""):
+                return None
+            cursor = json.dumps(meta["cursor"], ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            if len(cursor) > 4000 or re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", cursor):
+                return None
+        if row["status"] == "pending":
+            if (row["claimed_at"] is row["heartbeat_at"] is row["finished_at"] is None and row["progress"] == "{}"
+                    and row["result_text"] == "" and row["result_json"] == "{}"):
+                return op
+            return None
+        if not created <= row["claimed_at"] <= row["heartbeat_at"] <= row["finished_at"] <= now:
+            return None
+        progress = _json_object(row["progress"])
+        if progress and (progress != dict(steps=0, doing=doing, plan="") or type(progress["steps"]) is not int):
+            return None
+        answer = _json_object(row["result_text"])
+        detail = _json_object(row["result_json"])
+        seconds = detail.get("duration_s")
+        if (set(detail) != {"duration_s"} or type(seconds) not in (int, float)
+                or not math.isfinite(seconds) or seconds < 0):
+            return None
+        if op == "login_check":
+            return op if answer == {"op": op, "platforms": {"dy": "ok", "xhs": "ok"}} else None
+        counts = answer.get("summary")
+        if (set(answer) == {"op", "stopped", "summary"} and answer["op"] == op
+                and answer["stopped"] is None and isinstance(counts, dict) and counts.keys() == _EMPTY_INBOX
+                and all(type(n) is int and n == 0 for n in counts.values())):
+            return op
+    except (IndexError, TypeError, ValueError, OverflowError, RecursionError):
+        # Unknown or historical formats retain the default block on new jobs.
+        return None
+
+
+def _jobs(db, records, summary, waiting_since):
     _require(not db.execute("SELECT 1 FROM relay_asks WHERE status='pending' LIMIT 1").fetchone(),
              "中转库有待答复任务")
+    now = time.time()
+    states = ("done", "failed", "cancelled", "lost")
+    if waiting_since is not None:
+        _require(type(waiting_since) in (int, float) and 0 < waiting_since <= now, "PRM 暂停时间异常")
+        states += ("pending",)
+    linked = set()
+    for table in ("relay_files", "relay_outfiles", "relay_operator_files", "relay_followups", "relay_asks"):
+        _table(db, table)
+        linked.update(r[0] for r in db.execute(f"SELECT job_id FROM {table}"))
     jobs = records["relay_jobs"] = {}
+    polls, ops, waiting = {}, {}, {}
     delivery = summary["delivery_refused"] = dict(refused=0, backlog=0, delivered=0)
     by_kind = summary["delivery_by_kind"] = {kind: delivery.copy() for kind in ("prm", "admin")}
-    for row in _states(db, "relay_jobs", "status", ("done", "failed", "cancelled", "lost"), summary, "relay_jobs"):
+    for row in _states(db, "relay_jobs", "status", states, summary, "relay_jobs"):
+        key = str(row["id"])
+        op = None if row["id"] in linked else _prm_poll(row, now)
+        if row["status"] == "pending":
+            _require(op and row["created_at"] > waiting_since and op not in waiting.values(),
+                     "中转库有未核实的待领任务")
+            waiting[key] = op
+            continue
         kind, delivered, refused = row["kind"], row["delivered"], row["delivery_refused"]
         _require(kind in ("prm", "admin") and delivered in (0, 1) and refused in (0, 1)
                  and (not refused or (kind == "admin" and not delivered)), "中转库投递分类冲突")
         bucket = "delivered" if delivered else ("refused" if refused else "backlog")
         delivery[bucket] += 1
         by_kind[kind][bucket] += 1
-        jobs[str(row["id"])] = [bucket, _hash(tuple(row))]
+        jobs[key] = [bucket, _hash(tuple(row))]
+        if op:
+            polls[key], ops[key] = jobs[key][1], op
     _require(not delivery["backlog"], "中转库有待重投任务")
+    if waiting_since is not None:
+        summary["waiting_prm"] = summary["relay_jobs"].pop("pending", 0)
+    return polls, ops, waiting
 
 
 def _sends(db, records, summary):
@@ -361,7 +454,8 @@ def _dossiers(db, records):
 
 @_safe
 def audit(home: Path, relay_db: Path, config: Path, assistant: Path, *,
-          gateway_root: Path | None = None, local_env: Path | None = None, window: int = 600) -> dict:
+          gateway_root: Path | None = None, local_env: Path | None = None, window: int = 600,
+          waiting_since: float | None = None) -> dict:
     """Short, separate read transactions. Repeat at each boundary, especially after stopping writers."""
     _require(type(window) is int and window > 0, "必须提供正的预约保护时长")
     paths = _paths(home, relay_db)
@@ -374,7 +468,7 @@ def audit(home: Path, relay_db: Path, config: Path, assistant: Path, *,
     with _open(paths[2]) as db:
         records["memories"] = {str(r["id"]): [_hash(tuple(r)), _hash(r["chat_ref"])] for r in _rows(db, "memories")}
     with _open(paths[3]) as db:
-        _jobs(db, records, summary)
+        polls, ops, waiting = _jobs(db, records, summary, waiting_since)
     with _open(paths[4]) as db:
         result = _events(db, home, records)
     with _open(paths[5]) as db:
@@ -383,7 +477,8 @@ def audit(home: Path, relay_db: Path, config: Path, assistant: Path, *,
     summary["events"] = dict(cursor=result["cursor"], last=result["last"], unread=result["last"] - result["cursor"])
     summary["business_tables"] = list(_PRM)
     summary["counts"] = {name: len(rows) for name, rows in records.items()}
-    return dict(result, business=business, summary=summary, records=records)
+    return dict(result, business=business, summary=summary, records=records, prm_polls=polls,
+                prm_poll_ops=ops, waiting_prm=waiting)
 
 
 def _new_events(before, after):
@@ -429,13 +524,23 @@ def _check_receipts(old, new):
 
 
 @_safe
-def compare(before: dict, after: dict, *, reviewed_sends=()) -> dict:
+def compare(before: dict, after: dict, *, reviewed_sends=(), allow_prm_polls=False) -> dict:
     """A reviewed send is the SHA-256 of its send_id, never a count or a global waiver."""
     _require(all(before[k] == after[k] for k in ("source", "admin", "business", "watch")),
              "事件来源、业务库、授权或恢复状态有变")
     _require(before["cursor"] <= after["cursor"] and before["last"] <= after["last"], "网关事件或游标倒退")
     old, new = before["records"], after["records"]
     _require(old.keys() == new.keys(), "核账范围不一致")
+    waiting, pending = before.get("waiting_prm", {}), after.get("waiting_prm", {})
+    if waiting or pending:
+        last = max(map(int, old["relay_jobs"]), default=0)
+        finished = after.get("prm_poll_ops", {})
+        _require(allow_prm_polls is True and all(int(i) > last for i in pending)
+                 and all(pending.get(i, finished.get(i)) == op for i, op in waiting.items()),
+                 "待领 PRM 轮询缺少原任务或来源异常")
+    if allow_prm_polls is True:
+        _require(before.get("prm_poll_ops", {}).items() <= after.get("prm_poll_ops", {}).items(),
+                 "原 PRM 轮询新增附件或关联记录")
     refs, events, expired = _new_events(before, after)
     _check_receipts(old, new)
     creators = {row[1] for row in new["links"].values() if row[2] in refs}
@@ -448,7 +553,12 @@ def compare(before: dict, after: dict, *, reviewed_sends=()) -> dict:
         added = new[name].keys() - rows.keys()
         if not added or name == "sends":
             continue
-        if name == "items":
+        if name == "relay_jobs" and allow_prm_polls is True:
+            polls = after.get("prm_polls", {})
+            last = max(map(int, rows), default=0)
+            _require(all(int(i) > last and i in polls and new[name][i] == ["delivered", polls[i]] for i in added),
+                     "新增中转任务未能核实为空轮询")
+        elif name == "items":
             for ident in added:
                 state = new[name][ident][0]
                 _require(state == "proposed", "新增执行、异常或非待批记录，需人工核清")

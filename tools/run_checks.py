@@ -36,7 +36,7 @@ FAST_GROUPS = (
 )
 FAST_CORE = {f"tests/test_{name}.py" for _, names in FAST_GROUPS for name in names}
 FAST_EXTRA = ("deploy_tools", "source_desktop", "ipc_auth")
-DEPLOY_TESTS = ("deploy_tools", "deploy_audit", "deploy_runtime", "deploy_cutover")
+DEPLOY_TESTS = ("deploy_tools", "deploy_audit", "deploy_runtime", "deploy_cutover", "deploy_prm", "deploy_prm_windows")
 CHANGED_EXTRA = ("web_desktop", "web_lease", "desktop_acceptance", "deploy_assets", *DEPLOY_TESTS, *FAST_EXTRA)
 
 # Separate the known integration suites first. Balance the rest by LPT using

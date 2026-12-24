@@ -152,6 +152,24 @@ def machine(tmp_path, monkeypatch):
     return m
 
 
+def test_prm_evidence_can_only_cover_one_exact_pid(machine):
+    m = machine
+    r = rt.Runtime(m.site)
+    pid = WORKER + 50
+    m.processes[pid] = process(pid, m.py, ["worker.py", "--kinds", "prm"])
+    with pytest.raises(ValueError, match="业务写入"):
+        r.healthy()
+    def check(procs, desktop):
+        assert procs[pid]["pid"] == pid and desktop == OWNER
+        return dict(pid=pid, birth=procs[pid]["birth"])
+    r.prm = SimpleNamespace(check=check)
+    assert r.healthy()["prm"]["pid"] == pid
+    m.processes[pid + 1] = process(pid + 1, m.py, ["worker.py", "--kinds", "prm"])
+    with pytest.raises(ValueError, match="业务写入"):
+        r.healthy()
+    assert not m.posts
+
+
 def test_ordered_cutover_same_desktop_and_source(machine):
     m = machine
     r = rt.Runtime(m.site)

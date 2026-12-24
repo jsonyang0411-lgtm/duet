@@ -39,7 +39,7 @@ def site_for(args):
     paths = snapshot_refs.roots(home)
     raw = json.loads(local(args.site).read_text("utf-8-sig"))
     require(isinstance(raw, dict) and {"python", "relay_db", "gateway_config"} <= raw.keys()
-            and set(raw) <= {"python", "relay_db", "gateway_config", "local_env", "port", "assets"},
+            and set(raw) <= {"python", "relay_db", "gateway_config", "local_env", "port", "assets", "prm_python"},
             "请核对本机路径清单字段")
     port = raw.pop("port", 7327)
     require(type(port) is int and 0 < port < 65536, "管理端口不正确")
@@ -65,6 +65,11 @@ def configuration(site):
     home = Path(site["home"])
     root = Path(site["live_exe"]).parent
     paths = [Path(site[k]) for k in ("config", "assistant", "gateway_config", "python")]
+    if "prm_python" in site:
+        paths.append(local(site["prm_python"]))
+        invite = json.loads(local(site["config"]).read_text("utf-8-sig")).get("invite_day_config")
+        if invite:
+            paths.append(local(invite))
     paths.extend(Path(site[k]) for k in ("local_env", "token_file") if k in site)
     options = [home / "handcards.json", root / "data/launcher.json", root / ".env", root / ".env.local"]
     return fingerprint([site, [file_info(p) for p in paths],

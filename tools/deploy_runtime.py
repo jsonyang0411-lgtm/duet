@@ -127,7 +127,7 @@ _SCAN = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $processes = @(Get-CimInstance Win32_Process | ForEach-Object {
-    $cmd = if ($_.Name -match '^(pythonw?[\d.]*|pyw?|node|sqlite3)\.exe$') { $_.CommandLine }
+    $cmd = if ($_.Name -match '^(pythonw?[\d.]*|pyw?|node|sqlite3|cmd)\.exe$') { $_.CommandLine }
     [pscustomobject]@{pid=$_.ProcessId; ppid=$_.ParentProcessId; name=$_.Name;
         exe=$_.ExecutablePath; cmd=$cmd; birth=$_.CreationDate.Ticks}
 })
@@ -320,11 +320,11 @@ def _notifications(home, cfg):
                      "独立邀约仍有待发网关通知")
 
 
-def _writers(procs, desktop, worker, protected):
+def _writers(procs, desktop, worker, protected, *, verified_prm=0):
     invites = set()
     # Exclude the verifier itself, but never exempt e.g. a second worker with the same interpreter.
     for pid, proc in procs.items():
-        if pid == os.getpid() or pid in desktop or pid == worker:
+        if pid == os.getpid() or pid in desktop or pid == worker or pid == verified_prm:
             continue
         name = proc["name"].lower()
         if not re.fullmatch(r"(?:pythonw?[\d.]*|pyw?|node|sqlite3)\.exe", name):
@@ -417,6 +417,7 @@ class Runtime:
         self.observed = False
         self.last_instance = None
         self.quiet_poll = False
+        self.prm = None  # Only bound by a site-specific deployment. No process-name exemptions.
 
     def _checkpoint(self):
         _require(self.config_hash == _hash_file(self.paths["config"]), "助手配置在切换期间改变")
@@ -547,6 +548,8 @@ class Runtime:
         """Only for full replacement, after the operator has closed the original desktop."""
         procs, listeners = _inventory()
         self._desktop(procs, listeners, offline=True)
+        if self.prm:
+            self.prm.check(procs, 0)
         _writers(procs, set(), 0, self.protected)
         self._checkpoint()
         self._released()
@@ -590,7 +593,10 @@ class Runtime:
             _require(not gateway or self.quiet_poll is False or self.quiet_poll == poll, "停写后网关仍有轮询")
             self.quiet_poll = poll
             result = dict(agent=False, pid=0, instance="", version="", healthy=False, idle=True, heartbeat=0, poll=0)
-        invites = _writers(procs, desktop, result["pid"], self.protected)
+        if self.prm:
+            result["prm"] = self.prm.check(procs, pid if gateway else 0)
+        invites = _writers(procs, desktop, result["pid"], self.protected,
+                           verified_prm=(result.get("prm") or {}).get("pid", 0))
         if not gateway:
             _no_writers(self.dbs)
         self.identity = identity.copy()

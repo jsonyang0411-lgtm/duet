@@ -25,7 +25,8 @@ def bootstrap(out):
         z.writestr("__main__.py", "import webot_oscompat\nfrom tools.deploy_apply import main\nraise SystemExit(main())\n")
         z.writestr("tools/__init__.py", "")
         for name in ("deploy_apply.py", "deploy_assets.py", "probe_source_desktop.py", "deploy_cutover.py",
-                     "deploy_release.py", "deploy_audit.py", "deploy_runtime.py", "agent_snapshot.py", "snapshot_refs.py"):
+                     "deploy_release.py", "deploy_audit.py", "deploy_runtime.py", "deploy_prm.py",
+                     "deploy_prm_windows.py", "agent_snapshot.py", "snapshot_refs.py"):
             z.write(Path(__file__).with_name(name), "tools/" + name)
         root = Path(__file__).resolve().parents[1]
         z.write(root / "src/prm/oscompat.py", "webot_oscompat.py")
@@ -58,7 +59,8 @@ def handoff(m, sha):
 从可信渠道核对本单，把本次文件单独放到同一新目录。使用已有的独立 64 位 Python {m['runtime']['python']} 测试环境。
 在该目录打开普通 PowerShell。现场路径按本机实际值填写，临时目录用独立的本地短路径。
 如用于后续切换，先在本机准备独立 JSON 路径清单，必填 python、relay_db、gateway_config，
-可选 local_env、assets、port。除端口号外均填本机绝对路径，不写密钥。只读核对配置和程序摘要。
+可选 local_env、assets、port。若需受控交接现有专用 PRM worker，须在验包前另填 prm_python，
+指向已核实的该进程解释器。缺失此字段时外置 worker 仍会阻断切换。除端口号外均填本机绝对路径，不写密钥。
 仅验包可留空，但无现场指纹的报告不能用于正式切换。
 
 ~~~powershell

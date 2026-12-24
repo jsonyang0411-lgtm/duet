@@ -418,7 +418,9 @@ def main(argv=None):
             print(json.dumps(run(args), ensure_ascii=False, allow_nan=False))
         except Exception as exc:
             # No raw records, secret-bearing subprocess output or site paths in handoff logs.
-            message = str(exc) if type(exc) is ValueError or type(exc).__name__ == "_Blocked" else type(exc).__name__
+            from tools.deploy_runtime import _Blocked
+            safe = type(exc) is ValueError or type(exc).__name__ == "_Blocked" or isinstance(exc, _Blocked)
+            message = str(exc) if safe else type(exc).__name__
             parser.exit(1, f"部署阻断 {message}。保留现场，按状态目录核对恢复步骤。\n")
         return 0
     if args.confirm_cutover or args.confirm_restore or args.accept_compatibility or args.state_dir or args.reviewed_send:

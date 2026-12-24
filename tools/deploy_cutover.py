@@ -13,6 +13,7 @@ from src.agent.filelock import TryLock
 from tools import agent_snapshot as snap, deploy_audit as audit, deploy_release as rel, snapshot_refs
 from tools.deploy_apply import (digest, encoded, file_info, git, require, revision, validate_report, verify)
 from tools.deploy_runtime import Runtime, ui_digest
+from tools.deploy_prm import Controller, progressed
 
 HEALTH_INTERVAL = 60
 DESKTOP_WAIT = 180
@@ -34,10 +35,10 @@ def load(folder, name):
     return data["payload"]
 
 
-def inspect_data(site, *, caught_up=False):
+def inspect_data(site, *, caught_up=False, waiting_since=None):
     data = audit.audit(Path(site["home"]), Path(site["relay_db"]), Path(site["gateway_config"]),
                        Path(site["assistant"]), gateway_root=Path(site["live_exe"]).parent,
-                       local_env=Path(site["local_env"]) if site.get("local_env") else None)
+                       local_env=Path(site["local_env"]) if site.get("local_env") else None, waiting_since=waiting_since)
     if caught_up:
         require(data["cursor"] == data["last"], "有未消费事件，待旧服务自然收尾")
     return data
@@ -139,6 +140,8 @@ class Deployment:
             manual_launch(self.site)
         pinned = m["expected_live_exe_sha256"] if args.command == "cutover" else file_info(Path(self.site["live_exe"]))["sha256"]
         self.runtime = Runtime(dict(self.site, expected_live_exe_sha256=pinned))
+        self.prm = Controller(self.site, m, self.save_prm) if "prm_python" in self.site else None
+        self.runtime.prm = self.prm
         self.key = dict(manifest=args.manifest_sha256, host=socket.gethostname(),
                         site=rel.fingerprint(self.site), folder=str(self.folder))
         self.started = time.monotonic()
@@ -149,6 +152,12 @@ class Deployment:
         self.journal.update(fields, step=step)
         save(self.folder, "deployment.json", self.journal)
         print("部署进度", step, flush=True)
+
+    def save_prm(self, state):
+        self.mark(self.journal.get("step", "stopping"), prm=state)
+
+    def compare(self, before, after, **kwargs):
+        return audit.compare(before, after, allow_prm_polls=self.prm is not None, **kwargs)
 
     def stable(self):
         require(rel.configuration(self.site) == self.journal["configuration"], "配置或启动来源变化")
@@ -165,7 +174,22 @@ class Deployment:
         require(now["ui_sha256"] == ui, "实际加载 UI 不符")
 
     def stop(self, status):
+        if self.prm:
+            self.stable()
+            self.prm.pause(status)
+            self.stable()
+            # A final long poll can complete before the worker releases its lock.
+            # Re-check the receipts and the original instance before stopping the desktop.
+            if status and status["agent"]:
+                live = self.runtime.healthy()
+                require(live["identity"] == status["identity"] and live["pid"] == status["pid"]
+                        and live["instance"] == status["instance"] and live["idle"], "PRM 交接期间原助手变化")
+                drained = inspect_data(self.site, caught_up=True)
+                if self.args.command == "cutover":
+                    self.compare(self.journal["baseline"], drained)
         self.stopped_at = time.monotonic()
+        if not status:
+            return
         if status["agent"] or status["gateway"]:
             self.mark(self.journal.get("step", "stopping"), stop_started=time.time())
         if status["agent"]:
@@ -197,6 +221,7 @@ class Deployment:
         require(rel.surface(self.site) == expected, "版本未成套")
         if self.offline:
             self.runtime = Runtime(dict(self.site, expected_live_exe_sha256=expected["exe"]["sha256"]))
+            self.runtime.prm = self.prm
             desktop(lambda: passive(self.runtime), "程序成套复核通过。请从原位置打开桌面一次，保持助手和网关停止。")
             self.offline = False
         status = self.runtime.inspect()
@@ -208,7 +233,14 @@ class Deployment:
             status = self.runtime.start_gateway()
         self.identity(status, original=original)
         rel.check_setup(self.site, self.repo)
-        compare = audit.compare(data, inspect_data(self.site))
+        if self.prm:
+            self.stable()
+            self.prm.resume(status)
+        observed = inspect_data(self.site)
+        if original and case == "A":
+            for ident, op in self.journal.get("waiting_prm", {}).items():
+                require(observed.get("prm_poll_ops", {}).get(ident) == op, "暂停期间新到的 PRM 轮询未按原单核清")
+        compare = self.compare(data, observed)
         if not status["agent"]:
             self.stable()
             self.runtime.start_agent()
@@ -225,14 +257,16 @@ class Deployment:
             rel.checkout(self.site, branch, commit)
             attachment_state(self.site)
             observed = inspect_data(self.site, caught_up=bool(idx))
-            compare = audit.compare(data, observed)
+            compare = self.compare(data, observed)
             if idx:
                 first = points[0]
                 require(stamp - first["at"] >= HEALTH_INTERVAL and status["pid"] == first["pid"]
                         and status["identity"] == first["identity"] and status["instance"] == first["instance"]
                         and status["heartbeat"] > first["heartbeat"] and status["poll"] > first["poll"],
                         "接管实例变化或心跳、轮询未推进")
-                audit.compare(first_data, observed)
+                if self.prm:
+                    progressed(first["prm"], status["prm"])
+                self.compare(first_data, observed)
             else:
                 first_data = observed
                 if self.stopped_at is not None:
@@ -246,6 +280,11 @@ class Deployment:
                       operator_seconds=self.args.operator_seconds, verify_seconds=self.journal["verify_seconds"],
                       stop_to_first_health_seconds=down, health_gap_seconds=round(points[1]["at"] - points[0]["at"], 3),
                       restore_seconds=round(time.monotonic()-self.started, 3) if original else None)
+        if self.prm:
+            state = self.journal["prm"]
+            result["prm"] = dict(restored=True, polling_advanced=True, pid=points[-1]["prm"]["pid"],
+                                 pause_seconds=round(state["resumed"] - state["requested"], 3)
+                                 if state.get("resumed") and state.get("requested") else None)
         self.mark("restored" if original else "installed", result=result, health=points)
         return result
 
@@ -260,8 +299,10 @@ class Deployment:
                 "原实例版本与清单不符")
         baseline = inspect_data(self.site, caught_up=True)
         attachment_state(self.site)
+        managed = self.prm.preflight() if self.prm else None
         if not a.confirm_cutover:
-            return dict(ok=True, preflight_only=True, summary=baseline["summary"], verify_seconds=report["seconds"])
+            return dict(ok=True, preflight_only=True, summary=baseline["summary"], verify_seconds=report["seconds"],
+                        prm=managed)
         self.folder.mkdir(mode=0o700)
         old, new = rel.prepare(self.site, m, self.folder, self.package, a.asset_cache)
         self.journal = dict(key=self.key, identity=first["identity"], configuration=report["identity"]["site"]["settings"],
@@ -273,12 +314,12 @@ class Deployment:
                 "原助手已变化或仍有在途任务")
         self.identity(status, original=True)
         pre = inspect_data(self.site, caught_up=True)
-        audit.compare(baseline, pre)
+        self.compare(baseline, pre)
         self.journal["baseline"] = pre
         self.stop(status)
         self.offline_desktop()
         stopped = inspect_data(self.site, caught_up=True)
-        audit.compare(pre, stopped)
+        self.compare(pre, stopped)
         token = frozen(self.site)
         self.mark("snapshot", baseline=stopped, freeze=token)
         sha = backup(self.site, self.folder, token)
@@ -325,6 +366,9 @@ class Deployment:
     def restore(self):
         self.journal = j = load(self.folder, "deployment.json")
         require(j["key"] == self.key, "切换记录不属于此设备、配置或版本")
+        require(("prm" in j) == bool(self.prm), "PRM 交接范围与原记录不符")
+        if self.prm:
+            self.prm.bind(j["prm"])
         self.stable()
         m = self.m
         recovery = "webot-restore-" + m["base"][:7] + "-" + rel.fingerprint(self.key)[:8]
@@ -362,14 +406,22 @@ class Deployment:
             require(status["idle"] and (not status["agent"] or status["version"] == head[:7]),
                     "存在在途任务或助手版本不匹配")
         baseline = j["baseline"]
-        current = inspect_data(self.site)
+        # Never permit outstanding work at freeze. A restore of the unchanged original program
+        # can bring back its own consumer for strictly identified, never-claimed periodic polls.
+        waiting = (j["prm"].get("requested") if early and self.prm and j["prm"].get("phase") == "held"
+                   and status and not status.get("prm") else None)
+        current = inspect_data(self.site, waiting_since=waiting)
         if not self.args.confirm_restore:
             return dict(ok=True, preflight_only=True, step=j["step"], commit=head, summary=current["summary"],
                         case="A" if early else "B/C 待停写核对", compatibility=j.get("increment", {}).get("proof"))
         if early:
-            audit.compare(baseline, current)
+            self.compare(baseline, current)
+            if self.prm and not (status and status.get("prm")):
+                self.prm.pause(status)
+                if current.get("waiting_prm"):
+                    self.mark(j["step"], waiting_prm=current["waiting_prm"])
             return self.takeover(branch, baseline, original=True, case="A")
-        if status and (status["agent"] or status["gateway"]):
+        if self.prm or (status and (status["agent"] or status["gateway"])):
             self.stop(status)
         if status:
             self.offline_desktop()
@@ -383,7 +435,7 @@ class Deployment:
             case = "C"
         current = inspect_data(self.site)
         reviewed = self.args.reviewed_send if case == "C" else ()
-        changes = audit.compare(baseline, current, reviewed_sends=reviewed)
+        changes = self.compare(baseline, current, reviewed_sends=reviewed)
         self.mark("recovering", case=case, reviewed=changes)
         self.frozen_guard(token)
         rel.restore_branch(self.site, m, recovery)
@@ -412,4 +464,8 @@ def run(args):
     try:
         return operation()
     finally:
-        lock.release()
+        try:
+            if dep.prm:
+                dep.prm.close()
+        finally:
+            lock.release()
