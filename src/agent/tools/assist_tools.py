@@ -375,19 +375,28 @@ def _index_version(settings):
     path = section.get("hat_index") if isinstance(section, dict) else None
     root = Path(str(path or "~/.claude-relay/platform/hat-index")).expanduser()
     stamps = []
-    for name in ("styles.json", "skus.json", "entries.json", ".webot-index/current", ".webot-v2/current", ".webot-v2/state.json"):
+    for name in ("styles.json", "skus.json", "entries.json", "hat_match.py", "hatlib.py", "config.json",
+                 ".webot-index/current", ".webot-v2/current", ".webot-v2/state.json"):
         try:
             stat = (root / name).stat()
-            stamps.append((name, stat.st_mtime_ns, stat.st_size))
+            stamps.append((name, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns, stat.st_ino))
         except OSError:
             continue
     if (root / "vectors-dinos.npy").is_file():
         from tools.assistant import hat_refresh
         try:
             active = hat_refresh.active_v2(root)
-            stamps.append(("v2", active.name, hat_refresh.fresh_v2(root, active)))
+            stamps.append(("v2", active.name, hat_refresh.fresh_v2(root, active),
+                           hat_refresh.stamp(active, hat_refresh.V2_FILES) if active != root else None))
         except (OSError, ValueError, KeyError, TypeError):
             stamps.append(("v2", "invalid"))
+    if (root / ".webot-index/current").is_file():
+        from tools.assistant import hat_refresh
+        active, fresh = hat_refresh.current(root)
+        try:
+            stamps.append(("v1", active.name, fresh, hat_refresh.stamp(active, hat_refresh.PARTS)))
+        except OSError:
+            stamps.append(("v1", "invalid"))
     return str(("sku-photo-v1", root, stamps)) if stamps else ""
 
 
@@ -458,7 +467,7 @@ def seen_run(ctx: Ctx, spec: "Spec", args: dict) -> ToolResult:
         when = time.strftime("%m-%d %H:%M", time.localtime(kept["at"]))
         return ToolResult(head + REPEAT_NOTE.format(when=when, tool=spec.name) + kept["text"], untrusted=spec.untrusted)
     result = lookup()
-    if not result.error and result.images and "图库尚未更新" not in result.text:
+    if not result.error and result.images and "图库尚未更新" not in result.text and version == _index_version(ctx.settings):
         sheetseen.store(ctx.settings, key, result.text)
     if head:
         result.text = head + result.text

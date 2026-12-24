@@ -69,6 +69,7 @@
                                   # ``quiet_hours`` holds every automatic message to a creator back until the morning.
       "ship_note_days": 14,            # P11: words the operator wants sent with her next waybill (dossier_update on_ship_note)
                                   # wait this many days (1–60), then they are dropped unused
+      "hat_daemon": {"enabled": true, "idle_sec": 600, "cache_max": 64},
       "hat_auto_refresh": true,        # P15.2 v1 local refresh / P16.1 v2 background catalogue sync
       "ships_fast_path": true,         # P10: a parcel's news that code can settle alone takes no model turn: nobody to tell it to
                                   # (no dossier / no linked chat: code tells the operator once in 7 days, with the candidate chats
@@ -198,6 +199,7 @@ DEFAULTS = {**chat_vision.DEFAULTS, "catalog_fresh_hours": 24, "auto_name_group"
             "sample_logistics": {"dy_vip": "SF", "dy": "SF.DIANSHNAG", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
                                  "dy_vip_tags": ["核心达人", "高销量", "VIP", "顺丰空运", "顺丰配送"], "dy_vip_accounts": []},
             # P10 (typed fields too)
+            "hat_daemon": {"enabled": True, "idle_sec": 600, "cache_max": 64},
             "hat_auto_refresh": True, "hat_sync_minutes": 720, "hat_sync_gap_sec": 4, "ships_fast_path": True, "suppress_stale_on_again": True,
             # P11 (a typed field too)
             "ship_note_days": 14, "reuse_chat_snapshot": True,
@@ -322,6 +324,7 @@ class Settings:
     rate_requeue_sec: Tuple[float, float] = (60.0, 120.0)   # watch._requeue_rate: the window a rate-limited look waits in
     rate_requeue_max: int = 10                         # … and how often in a row (0 = never)
     sample_logistics: Dict[str, Any] = field(default_factory=lambda: sample_logistics_of(None))   # courier.choose
+    hat_daemon: Dict[str, Any] = field(default_factory=lambda: DEFAULTS["hat_daemon"].copy())
     hat_auto_refresh: bool = True
     hat_sync_minutes: int = DEFAULTS["hat_sync_minutes"]
     hat_sync_gap_sec: int = 4
@@ -985,6 +988,12 @@ def load(config_file: Optional[Path] = None) -> Settings:
     style = section.get("card_style")
     if style is not None and style not in CARD_STYLES:
         raise SettingsError(f"config.json 的 agent.card_style 只能是 {' / '.join(CARD_STYLES)}（compact：卡上不重复；verbose：照旧全列；clean：微信极简）")
+    daemon = section.get("hat_daemon", {})
+    if not isinstance(daemon, dict) or set(daemon) - set(DEFAULTS["hat_daemon"]):
+        raise SettingsError("config.json 的 agent.hat_daemon 只能设置 enabled、idle_sec、cache_max")
+    daemon = {**DEFAULTS["hat_daemon"], **daemon}
+    if not isinstance(daemon["enabled"], bool):
+        raise SettingsError("config.json 的 agent.hat_daemon.enabled 要是 true 或 false")
     switches = {}
     for key in ("inprocess_catalog", "reuse_chat_snapshot", "ships_fast_path", "suppress_stale_on_again", "hat_auto_refresh"):
         value = section.get(key)
@@ -1049,6 +1058,9 @@ def load(config_file: Optional[Path] = None) -> Settings:
         trust=trust_config(section.get("trust", {})),
         memory=memory_config(section.get("memory", {})),
         ops_console={**OPS_CONSOLE_DEFAULTS, **(ops or {})},
+        hat_daemon=dict(enabled=daemon["enabled"],
+                        idle_sec=_int(daemon.get("idle_sec"), DEFAULTS["hat_daemon"]["idle_sec"], 1, 86400, "hat_daemon.idle_sec"),
+                        cache_max=_int(daemon.get("cache_max"), DEFAULTS["hat_daemon"]["cache_max"], 0, 256, "hat_daemon.cache_max")),
         hat_sync_minutes=_int(section.get("hat_sync_minutes"), DEFAULTS["hat_sync_minutes"], 30, 720, "hat_sync_minutes"),
         hat_sync_gap_sec=_int(section.get("hat_sync_gap_sec"), 4, 3, 30, "hat_sync_gap_sec"),
         **switches)

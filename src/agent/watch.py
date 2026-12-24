@@ -1167,6 +1167,8 @@ class Watcher(ConsoleDoor, Marking):
         for executor in (self._operator_executor, self._chat_executor, self._bg_executor, self._poll_executor):
             if executor is not None:
                 executor.shutdown(wait=wait)
+        from . import hat_daemon
+        hat_daemon.close_all()
         self._save()
         if self.live:
             self.live.stop()

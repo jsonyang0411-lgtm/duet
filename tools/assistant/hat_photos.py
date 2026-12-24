@@ -72,7 +72,7 @@ def distance(query, other):
     return rms
 
 
-def lookup(photos, entries):
+def lookup(photos, entries, *, sku_signature=signature):
     """One scan per batch, with no persistent customer photo fingerprints."""
     queries = {}
     for path in dict.fromkeys(photos):
@@ -85,7 +85,7 @@ def lookup(photos, entries):
     for row in entries:
         if row["kind"] != "sku" or not row.get("codes"):
             continue
-        sig = signature(row["path"])
+        sig = sku_signature(row["path"])
         if not sig:
             continue
         for path, query in queries.items():

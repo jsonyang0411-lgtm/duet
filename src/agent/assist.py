@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from typing import List, Sequence, Tuple
 
+from . import hat_daemon
 from .base import ToolError
 from .settings import ASSIST_FILE
 
@@ -37,8 +38,9 @@ def run(settings, workspace: Path, argv: Sequence[str], timeout: float = TIMEOUT
     """``(exit code, stdout, stderr)`` of ``assist.py <argv>``.  A start failure or a timeout is a ToolError."""
     env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "CLAUDE_RELAY_HOME": str(settings.home)}
     try:
-        done = subprocess.run(command(argv), cwd=str(workspace), env=env, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        with hat_daemon.bridge(settings, argv, env, timeout) as channel:
+            done = subprocess.run(command(argv), cwd=str(workspace), env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, **channel)
     except subprocess.TimeoutExpired:
         raise ToolError(f"这条命令 {int(timeout)} 秒还没跑完，停掉了（{argv[0] if argv else ''}）。")
     except OSError as e:

@@ -1,10 +1,23 @@
-"""Pin one kit snapshot for ranking, catalogue photo lookup and comparison sheets."""
+"""Pin one kit snapshot for ranking, catalogue photo lookup and comparison sheets.
+
+--daemon ROOT reads UTF-8 NDJSON {id, generation, options, args} (args starts
+with match or sheet), and replies with {id, result} or {id, error}. Single
+shot continues to accept ROOT GENERATION OPTIONS and the kit's normal argv.
+"""
 from __future__ import annotations
 
+import argparse
 import contextlib
+import copy
+import gc
+import hashlib
 import io
 import json
+import os
+import queue
 import sys
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -67,7 +80,9 @@ def render(m, pairs, out, review, prefix):
 def sheet(m, opts, pairs, out, entries, hits):
     from PIL import Image
     import hat_photos
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "claude_relay"))
+    worker = str(Path(__file__).resolve().parents[1] / "claude_relay")
+    if worker not in sys.path:
+        sys.path.insert(0, worker)
     import draft_context
 
     styles = {r["style"]: r for r in entries if r["kind"] == "main"}
@@ -116,12 +131,7 @@ def match(m, photos, top, out, entries, hits):
     missing = [photo for photo in photos if photo not in hits]
     fallback = iter(())
     if missing:
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            status = m.cmd_match_json(SimpleNamespace(photo=missing, top=top, no_stock=True, out=Path(out)))
-        if status:
-            raise ValueError("图库未完成候选比对")
-        native = json.loads(buf.getvalue())["photos"]
+        native = native_match(m, missing, top, out)["photos"]
         if [item.get("photo") for item in native] != missing:
             raise ValueError("图库返回的照片与原图顺序不一致")
         fallback = iter(native)
@@ -145,7 +155,7 @@ def match(m, photos, top, out, entries, hits):
 
 def pin(m, root, generation):
     # Only data moves. DINO weights, model config and relative image paths
-    # still belong to the installed release. This process serves one request.
+    # still belong to the installed release. Pin just once per loaded generation.
     if generation == root:
         m.H.DIR = root
         return
@@ -169,9 +179,299 @@ def pin(m, root, generation):
     m.H.load_catalogue = reader(m.H.load_catalogue)
 
 
-def main():
+def native_match(m, photos, top, out):
+    """Keep the kit's own ranking, screenshot cells, crops, precision and sheet layout."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        status = m.cmd_match_json(SimpleNamespace(photo=photos, top=top, no_stock=True, out=Path(out)))
+    if not status:
+        for line in reversed(buf.getvalue().splitlines()):
+            try:
+                result = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(result, dict) and isinstance(result.get("photos"), list):
+                return result
+    raise ValueError("图库未完成候选比对")
+
+
+def references(m, root, generation):
     import hat_photos
     import hat_refresh
+    try:
+        catalogue = [] if hasattr(m, "second_index") and root != generation else list(hat_refresh.catalogue(*m.H.load_catalogue()))
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        catalogue = []
+    return hat_photos.references(root, generation, catalogue)
+
+
+def compare(m, root, generation, opts, args, entries, lookup, *, single=False):
+    import hat_refresh
+    out = args[args.index("--out") + 1]
+    if args[0] == "sheet":
+        if hasattr(m, "second_index"):
+            state = hat_refresh.status(root)
+            if state.get("generation") != generation.name:
+                opts["stale"] = True
+            flagged = set(state.get("review", []))
+            opts["review_codes"] = {code for r in entries if r.get("style") in flagged for code in r.get("codes", ())}
+        pairs = [s.rsplit("=", 1) for s in args[1:args.index("--json")]]
+        hits = lookup([p for p, _ in pairs], entries)
+        return sheet(m, opts, pairs, out, entries, hits)
+    pos = args.index("--top")
+    photos, top = args[1:pos], int(args[pos + 1])
+    hits = lookup(photos, entries) if opts.get("sku_lookup") else {}
+    if not hits:
+        return None if single else native_match(m, photos, top, out)
+    return match(m, photos, top, out, entries, hits)
+
+
+def fingerprint(path):
+    try:
+        st = os.stat(path)
+        return st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino
+    except FileNotFoundError:
+        return None
+
+
+def index_stamp(root, generation):
+    import hat_refresh as store
+    base = store.V2_BASE + (".webot-index/current", ".webot-v2/current", "images")
+    paths = [root / name for name in base]
+    if generation != root:
+        paths.extend(generation / name for name in store.V2_FILES + ("manifest.json",))
+    if root.name == "hat-index":
+        paths.append(root.with_name("hat-index-next") / "images")
+    return root, generation, tuple(map(fingerprint, paths))
+
+
+def digest(path):
+    value = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for block in iter(lambda: stream.read(262144), b""):
+            value.update(block)
+    return value.digest()
+
+
+def once(fn):
+    # One kit, one index and one set of weights per generation. Never cache a failure.
+    values = []
+
+    def load(*args, **kwargs):
+        if not values:
+            values.append(fn(*args, **kwargs))
+        return values[0]
+    return load
+
+
+class WarmKit:
+    """A single-threaded adapter for installed v1/v2 kits. No edits to the installed kit.
+
+    Both native match (including its screenshots) and sheet call entry_scores,
+    ranked and HatColour in that order. Keep raw full-precision values only.
+    Never memoise a verdict, approval, selected SKU or rendered sheet.
+    """
+
+    def __init__(self, key, limit):
+        import hat_match as m
+        self.key, self.limit, self.m = key, limit, m
+        self.photos, self.skus = OrderedDict(), {}
+        self.current = None
+        root, generation, _ = key
+        self.entries = references(m, root, generation)
+        pin(m, root, generation)
+        for obj, name in ((m, "load_index"), (m, "load_colours"), (m, "second_index"),
+                          (m, "second_embedders"), (m.H, "Embedder")):
+            if hasattr(obj, name):
+                setattr(obj, name, once(getattr(obj, name)))
+        if hasattr(m, "entry_scores") and hasattr(m, "ranked") and hasattr(m.H, "HatColour"):
+            self.score_fn, self.rank_fn, self.mask_factory = m.entry_scores, m.ranked, once(m.H.HatColour)
+            m.entry_scores, m.ranked, m.H.HatColour = self.scores, self.ranked, lambda: self.masks
+
+    def scores(self, photo, ents, views, vecs, emb=None, mode="blend", parts=None):
+        # The kit uses keyword 'parts' on cropped cells. A whole-photo-only
+        # cache hit must never deprive same_photo of its 'whole' vector.
+        key = digest(photo), self.key, mode
+        entry = self.photos.pop(key, {})
+        self.current = None
+        if not entry or (parts is not None and "parts" not in entry):
+            kwargs = {}
+            if mode != "blend":
+                kwargs["mode"] = mode
+            if parts is not None:
+                kwargs["parts"] = parts
+            entry = {"scores": self.score_fn(photo, ents, views, vecs, emb, **kwargs)}
+            if parts is not None:
+                entry["parts"] = dict(parts)
+        elif parts is not None:
+            parts.update(entry["parts"])
+        self.photos[key] = entry
+        if len(self.photos) > self.limit:
+            self.photos.popitem(last=False)
+        self.current = entry
+        return entry["scores"]
+
+    def ranked(self, scores, ents):
+        entry = self.current
+        if entry is None or entry["scores"] is not scores:
+            return self.rank_fn(scores, ents)
+        # Whole-image match needs the requested candidates and the first two
+        # ranks for is_sure. Screenshot cells also pass the full ranking to
+        # same_photo, so never substitute a prefix for those.
+        if (self.in_sheet or "parts" not in entry) and entry.get("depth", 0) >= self.depth:
+            return copy.deepcopy(entry["top"][:self.depth])
+        full = self.rank_fn(scores, ents)
+        # by_colour mutates candidates. Keep a pristine prefix per image.
+        entry["top"] = copy.deepcopy(full[:self.depth])
+        entry["depth"] = self.depth
+        return full
+
+    def masks(self, images):
+        entry = self.current
+        if entry is None or len(images) != 1:
+            return self.mask_factory()(images)
+        # The kit sometimes supplies an in-memory screenshot crop rather
+        # than a filename. Verify pixels before borrowing the colour vector.
+        im = images[0].convert("RGB")
+        pixels = im.size, hashlib.sha256(im.tobytes()).digest()
+        if entry.get("pixels") != pixels:
+            entry["colour"] = self.mask_factory()(images)
+            entry["pixels"] = pixels
+        return entry["colour"]
+
+    def sku_signature(self, path):
+        import hat_photos
+        stamp = fingerprint(path)
+        if path not in self.skus or self.skus[path][0] != stamp:
+            sig = hat_photos.signature(path)
+            if fingerprint(path) != stamp:
+                raise ValueError("单品图在比对时变化")
+            if sig is None:
+                self.skus.pop(path, None)
+                return None
+            self.skus[path] = stamp, sig
+        return self.skus[path][1]
+
+    def run(self, opts, args):
+        import hat_photos
+        self.in_sheet = args[0] == "sheet"
+        self.depth = 2 if self.in_sheet else max(2, int(args[args.index("--top") + 1]))
+
+        def lookup(photos, entries):
+            return hat_photos.lookup(photos, entries, sku_signature=self.sku_signature)
+        try:
+            return compare(self.m, self.key[0], self.key[1], opts, args, self.entries, lookup)
+        finally:
+            self.current = None
+
+
+def selected(root, generation, opts):
+    """Re-check the publisher's manifest and freshness after any time in the queue."""
+    import hat_refresh as store
+    if store.supported(root):
+        active, fresh = store.current(root)
+    else:
+        try:
+            active = store.active_v2(root)
+            fresh = store.fresh_v2(root, active)
+        except (OSError, KeyError, TypeError, ValueError):
+            active, fresh = root, False
+    if active != generation or (not fresh and not opts.get("stale")):
+        raise ValueError("图库代次或新鲜度已变化")
+    return index_stamp(root, active), fingerprint(root / ".webot-v2/state.json")
+
+
+class Runtime:
+    def __init__(self, root, limit):
+        self.root, self.limit, self.kit = root, limit, None
+
+    def handle(self, request):
+        generation = Path(request["generation"]).resolve()
+        args, opts = request["args"], request["options"]
+        if args[0] not in ("match", "sheet") or "--json" not in args or (args[0] == "match" and "--no-stock" not in args):
+            raise ValueError("仅支持离线认款或对图")
+        paths = ([pair.rsplit("=", 1)[0] for pair in args[1:args.index("--json")]] if args[0] == "sheet"
+                 else args[1:args.index("--top")])
+        originals = {p: (fingerprint(p), digest(p)) for p in paths}
+        key, state = selected(self.root, generation, opts)
+        if self.kit is None or self.kit.key != key:
+            self.kit = None
+            # Installed v2 also keeps its own global _SECOND and _EMB2.
+            # Drop the two modules together before allocating the next set.
+            for name in ("hat_match", "hatlib"):
+                sys.modules.pop(name, None)
+            gc.collect()
+            self.kit = WarmKit(key, self.limit)
+        result = self.kit.run(opts, args)
+        if (any((fingerprint(p), digest(p)) != stamp for p, stamp in originals.items())
+                or selected(self.root, generation, opts) != (key, state)):
+            raise ValueError("原图或图库在识图期间变化")
+        return result
+
+
+def serve():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--daemon", type=Path, required=True, metavar="ROOT")
+    parser.add_argument("--idle-sec", type=float, default=600)
+    parser.add_argument("--cache-max", type=int, default=64)
+    args = parser.parse_args()
+    if not 0 < args.idle_sec <= 86400 or not 0 <= args.cache_max <= 256:
+        parser.error("invalid idle or cache limit")
+    # Keep a private duplicate. Even native libraries writing directly to
+    # descriptor 1 cannot corrupt the protocol stream.
+    protocol = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    os.environ.update(HAT_NO_JST="1", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    root = args.daemon.resolve()
+    sys.path.insert(0, str(root))
+    runtime = Runtime(root, args.cache_max)
+    incoming = queue.Queue(maxsize=1)
+    stopping = threading.Event()
+
+    def read():
+        # Use a separate FD so idle shutdown never waits for sys.stdin's lock.
+        try:
+            with os.fdopen(os.dup(sys.stdin.fileno()), "rb") as stream:
+                for line in iter(stream.readline, b""):
+                    incoming.put(line)
+        except OSError:
+            pass  # A broken Windows pipe and EOF both mean the parent is gone.
+        incoming.put(None)
+        # Even a stuck native call must not keep the model alive after EOF.
+        if not stopping.wait(1):
+            os._exit(0)
+
+    threading.Thread(target=read, daemon=True).start()
+    with protocol:
+        while True:
+            try:
+                line = incoming.get(timeout=args.idle_sec)
+            except queue.Empty:
+                break
+            if line is None:
+                break
+            token = None
+            try:
+                request = json.loads(line)
+                token = request["id"]
+                result = runtime.handle(request)
+                frame = json.dumps({"id": token, "result": result}, ensure_ascii=False, allow_nan=False)
+            except Exception as exc:
+                runtime.kit = None
+                frame = json.dumps({"id": token, "error": type(exc).__name__})
+            try:
+                protocol.write(frame.encode("utf-8") + b"\n")
+                protocol.flush()
+            except BrokenPipeError:
+                break
+    stopping.set()
+    return 0
+
+
+def main():
+    if sys.argv[1:2] == ["--daemon"]:
+        return serve()
+    import hat_photos
     root, generation, options = sys.argv[1:4]
     opts = json.loads(options)
     sys.path.insert(0, root)
@@ -180,30 +480,12 @@ def main():
     if sys.argv[1] != "sheet" and not opts.get("sku_lookup"):
         pin(m, Path(root), Path(generation))
         return m.main()
-    try:
-        catalogue = [] if hasattr(m, "second_index") and root != generation else list(hat_refresh.catalogue(*m.H.load_catalogue()))
-    except (OSError, ValueError, AttributeError, KeyError, TypeError):
-        catalogue = []
-    pin(m, Path(root), Path(generation))
-    entries = hat_photos.references(Path(root), Path(generation), catalogue)
-    if hasattr(m, "second_index") and sys.argv[1] == "sheet":
-        state = hat_refresh.status(Path(root))
-        if state.get("generation") != Path(generation).name:
-            opts["stale"] = True
-        flagged = set(state.get("review", []))
-        opts["review_codes"] = {code for r in entries if r.get("style") in flagged for code in r.get("codes", ())}
-    out = sys.argv[sys.argv.index("--out") + 1]
-    if sys.argv[1] == "sheet":
-        pairs = [s.rsplit("=", 1) for s in sys.argv[2:sys.argv.index("--json")]]
-        hits = hat_photos.lookup([p for p, _ in pairs], entries)
-        result = sheet(m, opts, pairs, out, entries, hits)
-    else:
-        pos = sys.argv.index("--top")
-        photos = sys.argv[2:pos]
-        hits = hat_photos.lookup(photos, entries)
-        if not hits:
-            return m.main()
-        result = match(m, photos, int(sys.argv[pos + 1]), out, entries, hits)
+    root, generation = Path(root), Path(generation)
+    entries = references(m, root, generation)
+    pin(m, root, generation)
+    result = compare(m, root, generation, opts, sys.argv[1:], entries, hat_photos.lookup, single=True)
+    if result is None:
+        return m.main()
     print(json.dumps(result, ensure_ascii=False))
     return 0
 

@@ -114,6 +114,7 @@ def _load(name: str, path: Path):
 
 
 product_catalog = _load("webot_assistant_product_catalog", Path(__file__).with_name("product_catalog.py"))
+hat_daemon = _load("webot_assistant_hat_daemon", Path(__file__).with_name("hat_daemon.py"))
 hat_refresh = _load("webot_assistant_hat_refresh", Path(__file__).with_name("hat_refresh.py"))
 sample_goods = _load("webot_assistant_sample_goods", Path(__file__).with_name("sample_goods.py"))
 sample_pages = _load("webot_assistant_sample_pages", Path(__file__).with_name("sample_pages.py"))
@@ -2218,6 +2219,27 @@ def _remove_folder(folder: Path) -> None:
         pass
 
 
+def indexed_hat(argv, opts, timeout, tool_env):
+    """Keep all CLI checks, locks and budgets. Only the read-only kit itself is shared."""
+    if not (hat_daemon.active() and len(argv) >= 7 and argv[1] == "-B" and Path(argv[2]).resolve() == hat_daemon.RUNTIME):
+        return run_hat(argv, opts["hat_index"], timeout=timeout, env=tool_env)
+
+    started = time.monotonic()
+    result = hat_daemon.borrow(argv, timeout)
+    # Refresh review_styles and stale flags too. A queued request, a model
+    # load, or a failed daemon may have crossed a publication boundary.
+    chosen = hat_refresh.command(opts, tool_env, auto=False)
+    if result is not None and chosen == argv[:6]:
+        return HatRun(argv, 0, json.dumps(result, ensure_ascii=False).encode("utf-8"), b"", time.monotonic() - started)
+    if len(chosen) == 6:
+        retry = chosen + argv[6:]
+        remaining = max(.05, timeout - (time.monotonic() - started))
+        run = run_hat(retry, opts["hat_index"], timeout=remaining, env=tool_env)
+        if chosen == hat_refresh.command(opts, tool_env, auto=False):
+            return run
+    return HatRun(argv, None, b"", b"", time.monotonic() - started, error="图库正在切换，请重新核对")
+
+
 def sheet_run(env: dict, pairs: list, *, trial: bool = False, budget: float = 0.0) -> tuple:
     """``hat_match.py sheet <her picture>=<code> … --json --out <sheets>/<time>`` (the bot's own sheet: her picture,
     the shop's model photos of that hat, the colour's own photo; 「！要再看」 on a row that does not look right), under
@@ -2257,7 +2279,7 @@ def sheet_run(env: dict, pairs: list, *, trial: bool = False, budget: float = 0.
     try:
         if not trial:
             note_read(env)
-        run = locked(env, lambda: run_hat(argv, opts["hat_index"], timeout=timeout, env=tool_env))
+        run = locked(env, lambda: indexed_hat(argv, opts, timeout, tool_env))
     except Refused as e:
         _remove_folder(out)
         return None, [], str(e), []
@@ -3170,9 +3192,9 @@ def run_match(env: dict, opts: dict, pictures: list, out: Path, top: int = MATCH
                   float(opts["match_timeout_sec"]) * math.ceil(len(pictures) / MATCH_PER_TIMEOUT))
     try:                                         # (run_hat: what it printed as bytes, ``HAT_ENV``: as sheet's)
         if opts.get("v2_generation"):
-            run = run_hat(argv, opts["hat_index"], timeout=timeout, env=dict(tool_env, HAT_NO_JST="1"))
+            run = indexed_hat(argv, opts, timeout, dict(tool_env, HAT_NO_JST="1"))
         else:
-            run = locked(env, lambda: run_hat(argv, opts["hat_index"], timeout=timeout, env=tool_env))
+            run = locked(env, lambda: indexed_hat(argv, opts, timeout, tool_env))
     except Refused as e:
         return None, str(e)
     if run.stopped == "timeout":
