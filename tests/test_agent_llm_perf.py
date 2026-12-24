@@ -1,5 +1,6 @@
 """Offline cache and connection regressions. Every HTTP request goes to a loopback fixture."""
 import base64
+import io
 import json
 import os
 import threading
@@ -211,6 +212,78 @@ def test_silent_idle_close_retries_once_only_on_reuse(endpoint):
     with pytest.raises(llm.ModelError):
         post(client, "abort")
     assert len(server.requests) == 5
+
+
+@pytest.mark.parametrize("phase, warm, succeeds, attempts", [
+    ("send", True, True, 2),
+    ("status", True, True, 2),
+    ("send", False, False, 1),
+    ("send_twice", True, False, 2),
+    ("headers", True, False, 1),
+    ("continue", True, False, 1),
+    ("body", True, False, 1),
+])
+def test_windows_connection_abort_retry_boundary(endpoint, monkeypatch, phase, warm, succeeds, attempts):
+    """Exercise the real HTTP parser with a deterministic Winsock abort on every OS."""
+    client, _ = endpoint
+    sockets, sent = [], []
+    faults = iter(([""] if warm else []) + (["send", "send"] if phase == "send_twice" else [phase]))
+    status = b"HTTP/1.1 200 OK\r\n"
+    interim = b"HTTP/1.1 100 Continue\r\n\r\n"
+    headers = status + b"Content-Length: 2\r\n\r\n"
+
+    def abort():
+        raise ConnectionAbortedError(10053, "simulated WinError 10053")
+
+    class Incoming(io.BytesIO):
+        def readline(self, *args):
+            if self.tell() == {"status": 0, "headers": len(status), "continue": len(interim)}.get(self.fault):
+                abort()
+            return super().readline(*args)
+
+        def read(self, *args):
+            if self.fault == "body":
+                abort()
+            return super().read(*args)
+
+    class Socket:
+        closed = False
+
+        def settimeout(self, timeout):
+            pass
+
+        def sendall(self, data):
+            if data.startswith(b"POST "):
+                sent.append(self)
+                self.fault = next(faults, "")
+                if self.fault == "send":
+                    abort()
+
+        def makefile(self, mode):
+            stream = Incoming((interim if self.fault == "continue" else b"") + headers + b"{}")
+            stream.fault = self.fault
+            return stream
+
+        def close(self):
+            self.closed = True
+
+    def connect(conn):
+        conn.sock = Socket()
+        sockets.append(conn.sock)
+
+    monkeypatch.setattr(llm.http.client.HTTPConnection, "connect", connect)
+    if warm:
+        assert post(client) == {}
+        sent.clear()
+    if succeeds:
+        assert post(client) == {}
+    else:
+        with pytest.raises(llm.ModelError) as error:
+            post(client)
+        assert error.value.kind == "network"
+    assert len(sent) == attempts and sent == sockets
+    assert sockets[0].closed
+    assert sockets[-1].closed is not succeeds
 
 
 @pytest.mark.parametrize("mode", ["short", "malformed", "unfinished", "missing_end", "rate", "stream_error"])

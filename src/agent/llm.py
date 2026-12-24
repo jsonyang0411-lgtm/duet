@@ -729,15 +729,27 @@ class _ConnectionPool:
 
 _POOL = _ConnectionPool()
 
+# Winsock may report a stale keep-alive socket as WSAECONNABORTED (10053).
+# BadStatusLine also covers RemoteDisconnected. Leave timeouts and other errors alone.
+_STALE_CONNECTION_ERRORS = (http.client.BadStatusLine, BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+
 
 class _DirectResponse(http.client.HTTPResponse):
     """Only a failure BEFORE receiving the status line can retry a reused socket."""
 
+    _saw_status = False
+
+    def _read_status(self):
+        result = super()._read_status()
+        # HTTPResponse.status is not set yet for an interim 100 Continue.
+        self._saw_status = True
+        return result
+
     def begin(self):
         try:
             super().begin()
-        except (BrokenPipeError, ConnectionResetError) as exc:
-            if isinstance(self.status, int):
+        except _STALE_CONNECTION_ERRORS as exc:
+            if self._saw_status:
                 raise http.client.HTTPException("interrupted response headers") from exc
             raise
 
@@ -764,8 +776,8 @@ def _direct(request, timeout, provider):
                 conn.request("POST", request.selector or "/", request.data, dict(request.header_items()))
                 answer = conn.getresponse()
                 break
-            except (http.client.BadStatusLine, BrokenPipeError, ConnectionResetError):
-                # BadStatusLine also covers RemoteDisconnected. Never replay a fresh request here.
+            except _STALE_CONNECTION_ERRORS:
+                # Never replay a fresh request here.
                 if not reused:
                     raise
                 conn.close()
