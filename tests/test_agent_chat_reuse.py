@@ -71,6 +71,21 @@ def test_to_first_model_request(door, monkeypatch, reuse, expected):
     assert d.sessions[0].ctx.input_versions[HER][1]
 
 
+def test_windows_pipe_and_prefetch_have_identical_chat_lines(tmp_path, monkeypatch):
+    reader = next(s for s in assist_tools.specs() if s.name == "chat_read").tool().run
+    args = {"target": GROUP, "last": 20}
+    header = json.dumps({"covers": [], "ref": GROUP})
+    body = "标题\n\n抖音号: sample_123\n引用：〈手机1〉"
+    rendered = header + "\n" + body
+    wire = (rendered + "\n").replace("\n", "\r\n").encode("utf-8")
+    monkeypatch.setattr(assist, "run", lambda *a, **kw: (0, assist._text(wire), ""))
+    cli, local = Ctx(None, "cli", tmp_path), Ctx(None, "local", tmp_path)
+    result = reader(cli, args)
+    assert result == reader.prefetched(local, args, rendered)
+    assert result.text == body and result.untrusted
+    assert cli.known == local.known == {"sample_123"}
+
+
 def test_masking_provenance_and_cli_compatibility(door):
     d = door
     d.settings.readonly_browser = {"allowed_domains": ["example.invalid"]}

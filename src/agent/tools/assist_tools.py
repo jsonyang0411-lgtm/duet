@@ -304,6 +304,10 @@ def _command_result(ctx, argv, spec, args, completed):
         except ValueError:
             data = None
     covers = []
+    if spec.name == "chat_read":
+        # Windows print() writes CRLF to the CLI pipe. Match the in-process
+        # renderer before extracting IDs or counting characters for truncation.
+        out = out.replace("\r\n", "\n")
     if spec.name == "chat_read" and "--vision" in argv and out.startswith('{"covers":'):
         header, _, out = out.partition("\n")
         manifest = json.loads(header)
