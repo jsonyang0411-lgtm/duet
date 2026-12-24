@@ -17,9 +17,11 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import threading
 import time
 import xml.etree.ElementTree as ET
+from contextlib import closing
 from pathlib import Path
 from typing import Optional
 
@@ -1388,15 +1390,57 @@ class WcdbBackend(AbstractWeChatBackend):
             refused = SendRefused(GROUP_NO_NAME)
             logger.warning("Not using the WeChat window for %s…: %s", talker[:8], refused.reason)   # (no name in it)
             return name, refused
-        search, _, _ = self._search_target(talker, name)
+        search, _, _ = self._search_target(talker, name, sending=allow_alias)
         if search.changed:
             return name, SendRefused(AMBIGUOUS_NAME)
         if search.namesake and not (allow_alias and search.alias):
-            logger.warning("Not using the WeChat window for %s: duplicate display name", _log_id(talker))
+            logger.warning("Not using the WeChat window: duplicate display name")
             return name, SendRefused(NAMESAKE.format(name=name))
         return name, None
 
-    def _search_target(self, talker, name):
+    def _confirmed_request(self, talker, chats):
+        """Only the exact WeChat ID used for a successful request, still bound to this live private chat."""
+        from .new_friends import is_person_chat
+
+        if (not is_person_chat(talker, self.own_wxid())
+                or not any(c.get("chat") == talker and c.get("kind") == "private" for c in chats or ())):
+            return False
+        path = getattr(self._config, "prm_db", "")
+        if not path or path == ":memory:" or getattr(self._config, "prm_copilot", "off") != "on":
+            return False
+        # One read-only snapshot per part. Never retrieve the raw application fields, cache an
+        # approval, or keep using an association after undo, deactivation or retention cleanup.
+        try:
+            uri = Path(path).resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
+                rows = db.execute("""
+                    SELECT f.candidate, a.at, f.linked_at FROM friend_adds f
+                    JOIN parties p ON p.id=f.party_id AND p.wxid=f.wxid AND p.active=1
+                    JOIN friend_add_attempts a ON a.add_id=f.id AND a.finished_at=f.requested_at
+                    WHERE f.wxid=? AND f.state='linked' AND f.reason='auto_linked'
+                      AND f.source IN ('buyin_card','buyin_text') AND f.link_on_accept=1
+                      AND a.at<=f.requested_at AND f.requested_at<=f.linked_at
+                      AND a.kind='wechat' AND a.reason='ok'
+                      AND EXISTS (SELECT 1 FROM creator_links l WHERE l.party_id=f.party_id
+                                  AND l.platform='dy' AND l.account<>'' AND l.account=f.aweme_id COLLATE NOCASE)
+                    LIMIT 2""", (talker,)).fetchall()
+            if len(rows) != 1:
+                return False
+            raw, started, linked = rows[0]
+            candidate = json.loads(raw)
+            # FriendAdds._judge also calls a matching remark or greeting "sure". Its exact
+            # number-match marker is required. Unknown versions of the marker fail closed.
+            return (isinstance(candidate, dict) and candidate.get("wxid") == talker
+                    and candidate.get("how") == "requested" and candidate.get("level") == "sure"
+                    and int(started) <= candidate.get("at") <= linked
+                    and not candidate.get("tie") and isinstance(candidate.get("auto"), dict)
+                    and candidate["auto"].get("was") == "requested"
+                    and candidate.get("evidence") == ["她给的微信号就是这个新好友的微信号"])
+        except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError, RuntimeError):
+            logger.warning("WeChat private search: request evidence unavailable")
+            return False
+
+    def _search_target(self, talker, name, *, sending=False):
         """Snapshot all local sources. A partial index cannot establish a unique abbreviated title."""
         known = {(str(t), str(n)) for names in (self._chat_names, self._session_names, self._listed_private_names())
                  for t, n in list(names.items()) if n}
@@ -1413,7 +1457,8 @@ class WcdbBackend(AbstractWeChatBackend):
             contacts = None
         group = self._chat_is_group.get(talker, talker.endswith("@chatroom"))
         complete = chats is not None and bool(contacts)
-        search = send_target.plan(talker, name, group, known, contacts)
+        check = (lambda who: self._confirmed_request(who, chats)) if sending else None
+        search = send_target.plan(talker, name, group, known, contacts, confirm_request=check)
         if group and any(row.get("chat") == talker and row.get("name")
                          and send_target.key(row["name"]) != send_target.key(name) for row in chats or ()):
             search = send_target.Search(group, changed=True)
@@ -4223,11 +4268,13 @@ class WcdbBackend(AbstractWeChatBackend):
 
     def _check_kwargs(self, talker: str, name: str) -> dict:
         """Resolve each part under the window lock. No title or search-panel OCR."""
-        search, _, _ = self._search_target(talker, name)
+        search, _, _ = self._search_target(talker, name, sending=True)
+        if search.issue:
+            logger.warning("WeChat private search blocked: reason=%s", search.issue)
 
         def check(hwnd):
             if search.blocked or (search.group and self._chat_names.get(talker, name) != name):
-                return SendRefused(AMBIGUOUS_NAME)
+                return SendRefused(search.refusal)
             return None
 
         check.search = search

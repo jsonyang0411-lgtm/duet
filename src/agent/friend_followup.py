@@ -57,8 +57,10 @@ def prior(db, ref, name=""):
         payload = json.loads(raw)
         if payload.get("ref") == ref and catalogue(payload):
             if state == "failed":
-                if (json.loads(record or "{}").get("target_refused")
-                        and (not name or name == payload.get("name"))):
+                prior_result = json.loads(record or "{}")
+                if prior_result.get("contact_blocked"):
+                    return "上次未能核实好友微信号，已提醒店主核对，不因改备注自动重发"
+                if prior_result.get("target_refused") and (not name or name == payload.get("name")):
                     return "上次因微信目标未核实已拦截，已提醒店主，等读到新备注再办"
                 continue
             if state == "done" and json.loads(record).get("status") == "sent":

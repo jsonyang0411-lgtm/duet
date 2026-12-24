@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
+from ..wechat.send_target import PRIVATE_BLOCKS
 from . import changes, cooperation, scheduler
 from .base import ToolError
 from .kinds import Kind, Outcome, Preview, plain, safe, state_name
@@ -170,8 +171,10 @@ def file_entry(workspace: Path, rel: str, sheets: Optional[Path] = None, to_crea
 
 def target_refusal(error):
     """Only trust the protocol code. The rest could contain private or hostile OCR text."""
-    code = re.sub(r"^sent_so_far=\d+/\d+; ", "", error or "").partition(":")[0]
-    if code in ("AMBIGUOUS_NAME", "UNVERIFIED_TITLE", "WRONG_CHAT", "NOT_A_GROUP", "NAMESAKE", "UNKNOWN_NAME"):
+    code, _, detail = re.sub(r"^sent_so_far=\d+/\d+; ", "", error or "").partition(":")
+    if code == "AMBIGUOUS_NAME":
+        return PRIVATE_BLOCKS.get(detail.strip(), REASONS[code])
+    if code in ("UNVERIFIED_TITLE", "WRONG_CHAT", "NOT_A_GROUP", "NAMESAKE", "UNKNOWN_NAME"):
         return REASONS[code]
     return ""
 
@@ -179,7 +182,7 @@ def target_refusal(error):
 def blocked_delivery(name, reason, partial):
     if partial:
         return f"发给{framed(name)}的后续内容已拦截（{reason}）。已有部分发出，请核对微信，勿重发。"
-    if reason == REASONS["AMBIGUOUS_NAME"]:
+    if reason == REASONS["AMBIGUOUS_NAME"] or reason in PRIVATE_BLOCKS.values():
         return f"发给{framed(name)}前已拦截（{reason}），未发任何文字或附件。私聊不按备注搜索，请核对后手动发。"
     return f"发给{framed(name)}前已拦截（{reason}），未发任何文字或附件。请先在微信设唯一备注或手动发。"
 
@@ -451,6 +454,8 @@ class SendKind(Kind):
         if refused and status in ("failed", "partial"):
             partial = bool(went or status == "partial")
             record["target_refused"] = True
+            if refused in PRIVATE_BLOCKS.values():
+                record["contact_blocked"] = True
             line = blocked_delivery(p.get("name", ""), refused, partial)
             if partial:
                 line += f"核实后回「已处理 {item['bundle']} 的 {item['n']}」。"

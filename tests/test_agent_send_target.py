@@ -1,5 +1,6 @@
 """Keyboard sends. Offline HWND, invented contact ids and loopback send ledger only."""
 import logging
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -88,6 +89,126 @@ def test_l_never_searches_by_nickname_even_with_an_identically_named_window(desk
     assert desk.backend.send_text(TARGET, "货盘") is True
     assert screen.sent == [("L", "货盘")]
     assert screen.boxes[NAMES[0]] == "未发送的原草稿"
+
+
+@pytest.fixture
+def linked(desk, tmp_path):
+    """Real candidate judgement, number clearing and PRM schema, with a fake friend manager."""
+    from src.prm.store import PrmStore
+    from test_friend_adds import World, buyin_event, friend
+
+    path = tmp_path / "fake business.db"
+    with patch("test_friend_adds.PrmStore", return_value=PrmStore(path)):
+        world = World(tmp_path)
+    try:
+        add_id = world.adds.offer_from_buyin(buyin_event(contact={"wechat": ALIAS.lower()}))["id"]
+        assert world.adds.confirm(add_id)["state"] == "requested"
+        world.later(90)
+        candidate = world.adds.on_new_friend(friend(wxid=ALIAS, added_at=world.clock.now))
+        world.later(61)
+        world.adds.link(add_id, ALIAS, actor="auto", auto=candidate)
+        assert not world.record(add_id)["wechat"]
+        desk.backend._config = SimpleNamespace(prm_copilot="on", prm_db=str(path))
+        desk.backend._chat_names = desk.backend._session_names = {ALIAS: "L"}
+        desk.backend._chat_is_group = {ALIAS: False}
+        desk.chats[0]["chat"] = ALIAS
+        desk.contacts[-1] = dict(username=ALIAS, nickname="L", alias="")
+        yield world, add_id
+    finally:
+        world.stop()
+
+
+def test_confirmed_old_wechat_id_used_for_text_and_picture(desk, linked, tmp_path, monkeypatch, caplog):
+    caplog.clear()
+    caplog.set_level(logging.DEBUG)
+    picture = tmp_path / "catalogue.png"
+    picture.write_bytes(b"offline")
+    paste = Mock(return_value=True)
+    monkeypatch.setattr(desk.controller, "_clipboard_file", paste)
+    assert desk.backend.send_text(ALIAS, "货盘") is True
+    assert desk.backend.send_file(ALIAS, str(picture)) is True
+    assert desk.clip == [(ALIAS, True), ("货盘", True), (ALIAS, True)]
+    paste.assert_called_once_with(str(picture), MAIN)
+    assert ALIAS not in caplog.text + repr(desk.backend._check_kwargs(ALIAS, "L")["check"].search)
+
+
+@pytest.mark.parametrize("case", ["no_contact", "no_session", "no_field", "wxid_only", "invalid_alias",
+                                  "other_id", "other_alias", "remark", "two_rows", "different_case",
+                                  "inactive", "undone", "no_db", "no_attempt", "remark_only", "wrong_candidate",
+                                  "tie", "old_request", "unlinked", "revoked_under_lock"])
+def test_custom_username_is_never_sufficient_on_its_own(desk, linked, case, tmp_path):
+    world, add_id = linked
+    if case == "no_contact":
+        desk.contacts.pop()
+    elif case == "no_session":
+        desk.chats.clear()
+    elif case == "no_field":
+        desk.contacts[-1].pop("alias")
+    elif case == "wxid_only":
+        desk.contacts[-1] = dict(wxid=ALIAS, alias="")
+    elif case == "invalid_alias":
+        desk.contacts[-1]["alias"] = "wxid_private"
+    elif case == "other_id":
+        desk.contacts[0]["username"] = "x" + ALIAS.upper()
+    elif case == "other_alias":
+        desk.contacts[0]["alias"] = ALIAS.upper()
+    elif case == "remark":
+        desk.contacts[0]["remark"] = "前缀 " + ALIAS.upper()
+    elif case == "two_rows":
+        desk.contacts.append(dict(desk.contacts[-1]))
+    elif case == "different_case":
+        desk.contacts[-1]["username"] = ALIAS.upper()
+    elif case == "inactive":
+        world.store.update_party(world.record(add_id)["party_id"], active=False)
+    elif case == "unlinked":
+        record = world.record(add_id)
+        assert world.store.delete_creator_link(record["party_id"], record["aweme_id"])
+    elif case == "undone":
+        world.adds.undo_auto(add_id)
+    elif case == "no_db":
+        desk.backend._config.prm_db = str(tmp_path / "absent.db")
+    elif case == "no_attempt":
+        world.store.finish_friend_attempt(world.store.friend_attempts(add_id=add_id)[0]["id"], "error")
+    elif case == "revoked_under_lock":
+        def contacts(fn):
+            if desk.backend.recent_chats.call_count == 2:
+                world.adds.undo_auto(add_id)
+            return desk.contacts
+        desk.backend.with_client = contacts
+    else:
+        candidate = world.record(add_id)["candidate"]
+        if case == "remark_only":
+            candidate["evidence"] = ["她在我们这边显示的名字就是加她时写的备注"]
+        elif case == "wrong_candidate":
+            candidate["wxid"] = TARGET
+        elif case == "old_request":
+            candidate["at"] = world.record(add_id)["requested_at"] - 1
+        else:
+            candidate["tie"] = True
+        world.store.update_friend_add(add_id, candidate=candidate)
+    assert isinstance(desk.backend.send_text(ALIAS, "货盘"), SendRefused)
+    assert not desk.keys and not desk.clip and not (tmp_path / "absent.db").exists()
+
+
+@pytest.mark.parametrize("username", ["wxid_hidden", "WXID_Hidden", "bad", "bad value", "12test6"])
+def test_internal_or_invalid_username_never_uses_request_proof(username):
+    proof = Mock(return_value=True)
+    result = send_target.plan(username, "L", False, set(), [dict(username=username, alias="")],
+                              confirm_request=proof)
+    assert result.blocked
+    proof.assert_not_called()
+
+
+def test_an_alias_has_priority_and_cannot_overlap_another_custom_account(desk, linked):
+    desk.contacts[-1]["alias"] = "other_demo"
+    desk.backend._confirmed_request = Mock(side_effect=AssertionError("no fallback with an alias"))
+    assert desk.backend.send_text(ALIAS, "货盘") is True
+    assert desk.clip[0] == ("other_demo", True)
+    desk.contacts.append(dict(username="Other_Demo02", alias=""))
+    desk.keys.clear()
+    desk.clip.clear()
+    assert refusal(desk.backend.send_text(ALIAS, "货盘")) == "AMBIGUOUS_NAME: alias_conflict"
+    assert not desk.keys and not desk.clip
 
 
 @pytest.mark.parametrize("alias", ["", None, "wxid_secret", "WXID_Secret", "bad value", "x", ALIAS])
@@ -235,8 +356,47 @@ def test_real_gateway_fuse_first_bubble_plus_two_files(make, desk):
     assert gate.post("fuse", gate.ref(), text="货盘", uploads=files)[0] == 202
     gate.settle()
     status = gate.status("fuse")[1]
-    assert status["status"] == "failed" and status["error"].startswith("AMBIGUOUS_NAME:")
+    assert status["status"] == "failed" and status["error"] == "AMBIGUOUS_NAME: alias_missing"
     assert not gate.sent and not desk.clip and not desk.keys
+
+
+@pytest.mark.parametrize("case", list(send_target.PRIVATE_BLOCKS))
+def test_private_block_receipt_matches_the_directory_failure(desk, w, case, caplog):
+    if case == "contacts_unavailable":
+        desk.contacts.clear()
+    elif case == "contact_missing":
+        desk.contacts.pop()
+    elif case == "alias_missing":
+        desk.contacts[-1]["alias"] = ""
+    elif case == "alias_invalid":
+        desk.contacts[-1]["alias"] = "wxid_secret"
+    elif case == "alias_ambiguous":
+        desk.contacts.append(dict(username=TARGET, alias="other_demo"))
+    elif case == "alias_conflict":
+        desk.contacts[0]["remark"] = ALIAS
+    error = refusal(desk.backend.send_text(TARGET, "货盘"))
+    assert error == "AMBIGUOUS_NAME: " + case
+    assert "reason=" + case in caplog.text and ALIAS not in caplog.text
+    assert not desk.clip and not desk.keys
+    w.settings.card_style = "clean"
+    w.propose(HER, "货盘", files=[w.picture("outbox/a.png")])
+    w.relay.outcomes = ["failed:" + error]
+    result = w.approve()
+    assert result.states == ("failed",) and send_target.PRIVATE_BLOCKS[case] in result.text
+    assert "完整群名" not in result.text and "未发任何文字或附件" in result.text
+
+
+def test_renaming_a_contact_is_not_a_reason_to_resend_after_directory_failure(d):
+    enable(d)
+    d.relay.outcomes.append("failed:AMBIGUOUS_NAME: contact_missing")
+    prepare(d)
+    accepted(d)
+    assert d.item()["state"] == "failed"
+    d.relay.chats[HER]["name"] = "演示达人改名"
+    d.clock.advance(3601)
+    prepare(d)
+    accepted(d)
+    assert not d.relay.sends_to(HER) and not d.proposals._open_bundles()
 
 
 @pytest.mark.parametrize("code", ["WRONG_CHAT", "UNVERIFIED_TITLE", "AMBIGUOUS_NAME", "NAMESAKE"])

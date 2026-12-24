@@ -852,7 +852,7 @@ class WeChatWindowController:
     def navigate_to_chat(self, hwnd: int, group_name: str, search=None):
         """Contacts → Ctrl+F → replace the query → Enter. Never paste a private nickname."""
         if search is not None and search.blocked:
-            return SendRefused(send_target.AMBIGUOUS_NAME)
+            return SendRefused(search.refusal)
         alias = search.alias if search is not None else ""
 
         def active():
@@ -999,7 +999,7 @@ class WeChatWindowController:
 
             search = getattr(check, "search", None)
             if search and search.blocked:
-                return SendRefused(send_target.AMBIGUOUS_NAME)
+                return SendRefused(search.refusal)
             # A detached private window only identifies a display name, never the alias.
             chat_hwnd = None if search and not search.group else self.find_chat_window(group_name)
             if chat_hwnd:

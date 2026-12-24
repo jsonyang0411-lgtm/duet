@@ -193,6 +193,10 @@ def refusal(result) -> str:
         from ..wechat import wcdb_backend
     except Exception:                                  # (no backend module here: the reason alone)
         return reason
+    # Retain the old refusal code for older agents. Send only the fixed diagnostic key.
+    for issue, text in wcdb_backend.send_target.PRIVATE_BLOCKS.items():
+        if reason == text:
+            return f"AMBIGUOUS_NAME: {issue}"
     for code in _REFUSALS:
         template = getattr(wcdb_backend, code, None)
         if isinstance(template, str) and _fits(template, reason):

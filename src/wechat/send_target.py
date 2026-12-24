@@ -8,6 +8,20 @@ from dataclasses import dataclass, field
 AMBIGUOUS_NAME = "无法用微信号或完整群名定位，发前已拦截。请核对后手动发"
 UNVERIFIED_TITLE = "无法确认微信窗口或焦点，发前已拦截。请核对后手动发"
 
+# Fixed protocol details only. No contact data or search terms in logs or refusals.
+PRIVATE_BLOCKS = {
+    "contacts_unavailable": "未读到微信通讯录",
+    "contact_missing": "通讯录里还没找到这个好友",
+    "alias_missing": "通讯录没有可用的微信号，也未能从好友申请核实",
+    "alias_invalid": "通讯录里的微信号格式无效",
+    "alias_ambiguous": "同一好友的通讯录记录不一致",
+    "alias_conflict": "微信号与其他联系人或聊天的搜索结果可能重叠",
+}
+
+
+def _public_id(value):
+    return bool(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{5,19}", value) and not value.casefold().startswith("wxid_"))
+
 
 def key(text):
     # Keep punctuation, emoji and case. In particular L, l, L! and L… are different.
@@ -21,41 +35,78 @@ class Search:
     namesake: bool = False
     changed: bool = False
     conflict: bool = False
+    issue: str = ""
 
     @property
     def blocked(self):
         return self.changed or self.conflict or (self.namesake if self.group else not self.alias)
 
+    @property
+    def refusal(self):
+        return PRIVATE_BLOCKS.get(self.issue, AMBIGUOUS_NAME)
 
-def plan(talker, name, group, known, contacts):
+
+def plan(talker, name, group, known, contacts, *, confirm_request=None):
     """Include nicknames as well as remarks. Never return a raw contact record."""
-    aliases, owners = set(), {}
+    aliases, other_ids = set(), set()
+    matches = []
+    complete = True
     for row in contacts or ():
         if not isinstance(row, dict):
+            complete = False
             continue
-        who = str(row.get("username") or row.get("userName") or row.get("user_name") or row.get("wxid") or "")
+        username = row.get("username") or row.get("userName") or row.get("user_name")
+        who = str(username or row.get("wxid") or "")
+        if not who:
+            complete = False
         for field_name in ("remark", "displayName", "display_name", "nickName", "nickname", "nick_name", "name"):
             if row.get(field_name):
                 known.add((who, str(row[field_name])))
         alias = str(row.get("alias") or "").strip()
-        if alias:
-            owners.setdefault(alias.casefold(), set()).add(who)
-            if who == talker:
+        if who == talker:
+            matches.append((username, row.get("alias", False)))
+            if alias:
                 aliases.add(alias)
+        else:
+            if alias:
+                other_ids.add(alias.casefold())
+            if _public_id(who):
+                other_ids.add(who.casefold())
     want = key(name).casefold()
     others = {key(n).casefold() for who, n in known if who != talker and n}
     same = want in others
-    alias = next(iter(aliases)) if len(aliases) == 1 else ""
-    if (group or not talker or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{5,19}", alias)
-            or alias.casefold().startswith("wxid_") or owners.get(alias.casefold()) != {talker}
-            or any(alias.casefold() in other for other in others)
-            or any(alias.casefold() in value and ids != {talker} for value, ids in owners.items())):
-        alias = ""
-    # Never substitute a nickname for a missing private alias. For group names,
-    # reject known matches that could rank ahead of the requested group.
-    conflict = group and (not want or name == talker or any(c in name for c in "\r\n\0")
-                          or any(want in other for other in others))
-    return Search(group, alias, namesake=same, conflict=conflict)
+    if group:
+        conflict = (not want or name == talker or any(c in name for c in "\r\n\0")
+                    or any(want in other for other in others))
+        return Search(True, namesake=same, conflict=conflict)
+
+    def reject(issue):
+        return Search(False, namesake=same, issue=issue)
+
+    if not contacts:
+        return reject("contacts_unavailable")
+    if not talker or not matches:
+        return reject("contact_missing")
+    if len(aliases) > 1:
+        return reject("alias_ambiguous")
+    if aliases:
+        alias = next(iter(aliases))
+        if not _public_id(alias):
+            return reject("alias_invalid")
+    else:
+        # A bare chat id, even one shaped like a WeChat ID, is never proof. Only a single
+        # exact username row with an explicitly empty alias can use the verified request.
+        if len(matches) != 1:
+            return reject("alias_ambiguous")
+        username, raw = matches[0]
+        if (not complete or username != talker or raw not in ("", None) or not _public_id(talker)
+                or confirm_request is None or confirm_request(talker) is not True):
+            return reject("alias_missing")
+        alias = talker
+    query = alias.casefold()
+    if any(query in value for value in other_ids) or any(query in other for other in others):
+        return reject("alias_conflict")
+    return Search(False, alias, namesake=same)
 
 
 def title_verdict(title, name, others, is_group, private=frozenset()):
