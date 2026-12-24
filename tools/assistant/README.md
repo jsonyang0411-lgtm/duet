@@ -220,11 +220,11 @@ python -X utf8 tools/assistant/assist.py <命令> …
 - 达人的抖音号 / 小红书号 / UID 只写最后 4 位（`find-creator --full`、`card --full` 例外：只放开抖音号 / 小红书号）；手机号、身份证号打码（`src/prm/pii.py` 的 `mask_numbers`）；收件人照聚水潭自己预览的样子（姓的第一个字、手机打码、省市区、街道前 6 个字和字数）。
 - 只读的命令只写助手自己的文件夹（`~/.claude-relay/assistant/`：`previews/`、`sheets/`、`made.jsonl`、`specs.json`、`reads.json`；`sheets_dir` 可以改到工作目录里）和那把共用的锁文件。
 - 每次启动先清旧的：号码表里最后一次读到以后超过 24 小时的占位符（`numbers.json`：只有手机号和在哪儿见过的，计数从不往回退）、以前版本的 `chatreads/`、写到一半留下的 `.part`、读聊天存的图片文件夹（`chatpics.json` 记着的，只删 `NN.jpg` 这样的文件和从它们切出来的 `NN-切-N.jpg`，空了再删文件夹）7 天、`match` 的 `图片/认款-<时间>/`（也记在 `chatpics.json`，只删图库写的 `match-*.jpg` / `cell-*.png` 和从它们切出来的块）7 天、预览记录 1 天、对图单（每次一个时间命名的子文件夹）7 天、`made.jsonl` 的行 30 天、给过它的单子文件（`specs.json` 记着的、在名叫 `寄样单` 的文件夹里的 `*.json`）最后一次改动后 7 天、`reads.json` 只留 10 分钟。
-- 聚水潭、抖店、小红书、微信小店、淘宝和腾讯文档各自按 10 分钟滚动计数，单个平台上限为 `reads_per_10min`（默认 30）。按实际运行的命令记录在 `reads.json`，通过聚水潭查其他店铺商品仍算聚水潭。旧版无平台的时间戳在原窗口内计入各平台，到期自动清除。触顶会提示平台和等待分钟数。离线图库不计，可能访问聚水潭的旧版图库出图计一次。chat、chats 仍用网关限频。写入后的读回核验不中断。
+- 聚水潭、抖店、小红书、微信小店、淘宝和腾讯文档各自按 10 分钟滚动计数，单个平台上限为 `reads_per_10min`（默认 150）。按实际运行的命令记录在 `reads.json`，通过聚水潭查其他店铺商品仍算聚水潭。旧版无平台的时间戳在原窗口内计入各平台，到期自动清除。触顶会提示平台和等待分钟数。离线图库不计，可能访问聚水潭的旧版图库出图计一次。chat、chats 仍用网关限频。写入后的读回核验不中断。
 
 ## 设置
 
-`~/.claude-relay/assistant.json`（和 worker 的 `config.json` 放在一起；`CLAUDE_RELAY_HOME` 和 worker 一样）：`bot_db`（建单必须）、`preview_minutes`（5–240；`doc fill` 的指纹也照它）、`lock_wait_sec`（1–300，默认 60）、`create_lock_wait_sec`（1–90，默认 45）、`reads_per_10min`（5–200，默认 30）、`sheets_dir`、`tdocs_token_file`（默认 `~/.claude-relay/tencent-docs.token`）、`tdocs_url`（默认腾讯文档的；测试指到假服务）、`tdocs_timeout_sec`（5–300，默认 60）、`doc_lock_wait_sec`（1–90，默认 20）。只有 `doctor --config` 能另给一个 `config.json`；`doc` 不要 `config.json`。
+`~/.claude-relay/assistant.json`（和 worker 的 `config.json` 放在一起；`CLAUDE_RELAY_HOME` 和 worker 一样）：`bot_db`（建单必须）、`preview_minutes`（5–240；`doc fill` 的指纹也照它）、`lock_wait_sec`（1–300，默认 60）、`create_lock_wait_sec`（1–90，默认 45）、`reads_per_10min`（5–300，默认 150）、`sheets_dir`、`tdocs_token_file`（默认 `~/.claude-relay/tencent-docs.token`）、`tdocs_url`（默认腾讯文档的；测试指到假服务）、`tdocs_timeout_sec`（5–300，默认 60）、`doc_lock_wait_sec`（1–90，默认 20）。只有 `doctor --config` 能另给一个 `config.json`；`doc` 不要 `config.json`。
 
 ## 没做的
 

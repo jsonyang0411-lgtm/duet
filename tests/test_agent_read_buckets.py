@@ -23,6 +23,7 @@ def budget(tool, pc):
 
 
 def test_commands_use_the_actual_cli_and_never_double_count(tool, budget, monkeypatch):
+    assert tool.READS_PER_10MIN == 150
     calls = []
     monkeypatch.setattr(tool.platforms, "run_cli", lambda argv, cwd: calls.append(argv))
     tool._STATE["read_env"] = budget

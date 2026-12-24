@@ -134,7 +134,7 @@ SCRATCH = "assistant"                     # in HOME_DIR: previews/, sheets/, mad
 PREVIEW_MINUTES = 30                      # a preview stays good for a create this long (assistant.json: 5–240)
 LOCK_WAIT_SEC = 60                        # a read waits this long for the platform CLI lock (assistant.json: 1–300)
 CREATE_LOCK_WAIT_SEC = 45                 # a create (well under Claude Code's 120 s command timeout; 1–90)
-READS_PER_10MIN = 30                      # per platform family in 10 minutes, at most (5–200)
+READS_PER_10MIN = 150                     # per platform family in 10 minutes, at most (5–300)
 RECENT_DAYS = 7                           # the bot's SECOND_ORDER_DAYS: a sample order for her within these is a second one
 GAP_SEC = 3.0                             # between two 聚水潭 reads (聚水潭 answers EMPTY when called too fast)
 EMPTY_RETRY_SEC = 10.0                    # an empty answer that cannot be true: asked once more after this
@@ -387,7 +387,7 @@ def _check_reads(env, platform, entries, now):
     # An unlabelled read could have used any one of the sessions. Count it once in each until it expires.
     done = [e["at"] if isinstance(e, dict) else e for e in entries
             if not isinstance(e, dict) or e["platform"] == platform]
-    limit = int(number(env["mine"], "reads_per_10min", READS_PER_10MIN, 5, 200))
+    limit = int(number(env["mine"], "reads_per_10min", READS_PER_10MIN, 5, 300))
     if len(done) >= limit:
         # A write's uninterruptible read-back (or a lowered limit) can put a bucket over capacity.
         wait = math.ceil((sorted(done)[-limit] + 600 - now) / 60)
