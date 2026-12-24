@@ -38,7 +38,7 @@ VERBS = {"return": "退样", "sample": "认款"}
 PICTURES_MAX = 24
 CHOICES_MAX = 52
 DECISION_MARK = "【需拍板"
-BARE_ALL = "  （店主只回了「全对」，没说退样还是认款，只适用于上面这张单的首选，不能当成批准执行。）"
+BARE_ALL = "  （店主只回了「全对」，没说退样还是认款，只适用于上面列出的编码，不能当成批准执行。）"
 DECISION_CHARS = 1200
 
 _FULL = str.maketrans("０１２３４５６７８９ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ　，、",
@@ -141,12 +141,18 @@ def short_tag(entry, kept):
 def reply_hint(entry, kept):
     tag = short_tag(entry, kept)
     m = entry["map"]
+    if m.get("mode") == "all":
+        chosen, why = chosen_of(m, "all")
+        if why:
+            return why
+        count = len({letters_of(m, n)[letter]["code"] for n, letter in chosen})
+        return f"整单全部 {count} 个编码（含同图各色），回「{tag} 全对」"
     missing = sorted(set(m["pictures"]) - set(m["best"]), key=int)
     if missing:
         number = missing[0]
         letter = next(iter(letters_of(m, number)), "A")
         return f"按图选字母，例如「{tag} {VERBS[m['kind']]} {number}{letter}」"
-    return f"回「{tag} 全对」"
+    return f"每图只认首选，回「{tag} 全对」"
 
 
 def options(entries, kept, names):
@@ -310,6 +316,14 @@ def clean_map(value: Any) -> Optional[Dict[str, Any]]:
         out["groups"] = groups
     else:
         return None
+    # Unmarked maps predate whole-sheet confirmation. Multiple letters alone are never evidence of it.
+    if value.get("mode", "candidate") not in ("candidate", "all"):
+        return None
+    if value.get("mode") == "all":
+        if out["kind"] != "sample" or set(out.get("groups", {})) != set(pictures):
+            return None
+        out.update(mode="all", best={})
+        return out
     best = value.get("best") if isinstance(value.get("best"), dict) else {}
     out["best"] = {k: v for k, v in best.items() if k in out["pictures"] and isinstance(v, str) and v in letters_of(out, k)}
     return out
@@ -407,6 +421,12 @@ def chosen_of(m: Dict[str, Any], picks: Any) -> Tuple[List[Tuple[str, str]], str
     """``([(number, letter)], "")`` his answer stands for on this map, or ``([], why not)``."""
     numbers = sorted(m["pictures"], key=int)
     verb, what = VERBS[m["kind"]], KIND_WORDS[m["kind"]]
+    if m.get("mode") == "all":
+        if m["kind"] != "sample" or any(not m.get("groups", {}).get(n) for n in numbers):
+            return [], "整单图色不完整，请重新出对图单。"
+        if picks != "all":
+            return [], "这张是整单多色对图单，未确认任何图。请按编号回复「全对」，有改动请说明后重新出图。"
+        return [(n, letter) for n in numbers for letter in m["groups"][n]], ""
     if picks == "all":
         missing = [n for n in numbers if n not in m["best"]]
         if missing:
@@ -447,6 +467,8 @@ def expand(state: dict, parsed: Tuple[Optional[str], Any], words: str, *, window
             + (f"，聊天 {entry['chat_ref']}" if entry["chat_ref"] else "")
             + "：这是店主认过的，照它办，不用再问是哪几顶）")
     lines = [head + "只确认本单明示的图与编码，不推断其他图、尺码或数量，建单和发送仍须另行审批。"]
+    if m.get("mode") == "all":
+        lines.append("整单多色已确认，同图所列各色都要，按编码去重后一起预览。")
     for n, letter in chosen:
         lines.append(f"  第 {n} 张图 {m['pictures'][n]} → {letter}：{said_of(letters_of(m, n)[letter])}")
     left = [n for n in sorted(m["pictures"], key=int) if n not in {c[0] for c in chosen}]
@@ -474,6 +496,13 @@ def confirmed_codes(entry: Dict[str, Any], parsed: Tuple[Optional[str], Any]) ->
 def scope(entry):
     ref = entry.get("task") or entry["chat_ref"]
     return ref if entry["kind"] == "sample" else "return:" + ref
+
+
+def record_confirmation(settings, entry, parsed, now):
+    from . import sheetseen
+    codes = confirmed_codes(entry, parsed)
+    multiple = set(entry["map"]["shas"].values()) - set(codes) if entry["map"].get("mode") == "all" else ()
+    sheetseen.confirm(settings, codes, now=now, scope=scope(entry), multiple=multiple)
 
 
 # ── decision cards ───────────────────────────────────────────────────────────────────────────────────────────────────

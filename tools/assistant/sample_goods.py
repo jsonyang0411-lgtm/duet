@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 
 class Unclear(ValueError):
@@ -21,10 +22,48 @@ def _list(data, key):
     return values
 
 
+def disabled(row):
+    return (row.get("enabled") in (False, "0", "false") or row.get("status") in ("DISABLED", "OFF_SALE")
+            or row.get("stopSale") or row.get("stopSupply") or row.get("on_sale") is False)
+
+
 def _enabled(row, code):
-    if (row.get("enabled") in (False, "0", "false") or row.get("status") in ("DISABLED", "OFF_SALE")
-            or row.get("stopSale") or row.get("stopSupply")):
+    if disabled(row):
         raise Unclear(f"{code} 已停用、停卖或停补，请店主核实，保留整单")
+
+
+# Compare the whole specification except for one explicit dispatch period.
+# Keep colour, size and other qualifiers. Equivalent durations are duplicates.
+_DISPATCH = re.compile(
+    r"(?:(?:现货|预售|发货(?:时间|时效)?\s*:?)\s*)?(?<![\d.])([1-9]\d?)\s*(小时|天|h)\s*"
+    r"(?:内?发货|(?=[)】\]/,;|]|$))", re.I)
+
+
+def delivery_variants(places):
+    """One XHS product, distinct SKU IDs and periods, otherwise identical variants."""
+    item_ids, sku_ids, specs, hours = set(), set(), set(), set()
+    labelled = False
+    standalone = True
+    for item, sku in places:
+        item_ids.add(_text(item.get("id")))
+        sku_ids.add(_text(sku.get("id")))
+        name = unicodedata.normalize("NFKC", _text(sku.get("name")))
+        matches = list(_DISPATCH.finditer(name))
+        if len(matches) != 1:
+            return False
+        m = matches[0]
+        # Accept a shorthand alongside a labelled tier, or as its own SKU option.
+        # A duration embedded in a different attribute (e.g. 保质期48小时) is insufficient.
+        labelled |= bool(re.search("发货|预售|现货", m[0]))
+        prefix = name[:m.start()].rstrip()
+        standalone &= not prefix or prefix[-1] in "(【[/,;|"
+        hours.add(int(m[1]) * (24 if m[2] == "天" else 1))
+        rest = (name[:m.start()] + name[m.end():]).strip()
+        if re.search("发货|预售|现货", rest):
+            return False
+        specs.add((rest, _text(sku.get("colour")), _text(sku.get("size"))))
+    return ((labelled or standalone) and len(item_ids) == len(specs) == 1 and "" not in item_ids and "" not in sku_ids
+            and len(sku_ids) == len(hours) == len(places) > 1)
 
 
 def _number(value):

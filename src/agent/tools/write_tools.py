@@ -492,7 +492,7 @@ RECEIVER_SCHEMA = {"type": "object", "description": "收件信息，一项都不
                    "additionalProperties": False}
 HATS_SCHEMA = {"type": "array", "minItems": 1, "maxItems": 10, "description": "寄哪几顶：每顶写聚水潭编码；对过图的写 photo。实时店铺商品照 shop_goods 选中结果同时写 item_id、title、sku_id。",
                "items": {"type": "object", "properties": {"code": _str("聚水潭编码"), "photo": _str("工作目录里她的图，比如 图片/1.jpg"),
-                                                          "sku_id": _str("编码对上几个 SKU 时选一个；实时商品必填"),
+                                                          "sku_id": _str("指定店铺规格时填写，实时商品必填。小红书同码仅发货档不同且未指定来源时留空"),
                                                           "item_id": _str("shop_goods 选中商品的 productId"),
                                                           "title": _str("shop_goods 选中商品的完整标题"),
                                                           "reference": {"type": "object", "description": "原商品核对依据，保留原链接、店铺和规格，不凭标题选货",
@@ -507,7 +507,7 @@ SAMPLE_SCHEMA = {
         "creator_platform": _str("她带货的平台：dy 抖音 / xhs 小红书（借样单不写）", enum=["dy", "xhs"]),
         "creator_account": _str("她的抖音号 / 小红书号（不是昵称）；和 creator_uid 二选一"),
         "creator_uid": _str("她的 UID；和 creator_account 二选一"),
-        "shop": _str("商品来源 dy / xhs / tb 或 erp 整单商家编码。不写先用达人平台店，缺款时纯编码整单转 ERP 预览", enum=["dy", "xhs", "tb", "erp"]),
+        "shop": _str("指定商品来源才写 dy / xhs / tb 或 erp。省略时先用达人平台店，纯编码缺款或小红书同码仅发货档不同，自动整单按 ERP 编码预览", enum=["dy", "xhs", "tb", "erp"]),
         "cost_shop": _str("独立归属成本店铺：dy / xhs / tb；config.json 里要配对应聚水潭店铺 ID。不写沿用来源店，ERP 默认达人平台店", enum=["dy", "xhs", "tb"]),
         "hats": HATS_SCHEMA, "receiver": RECEIVER_SCHEMA,
         "logistics": _str("快递代码；一般不写：程序按配置自动选（抖音高销量核心达人顺丰配送、抖音普通达人顺丰速运电商、小红书中通），预览卡上写着选了哪个、为什么。店主点名了快递才写"),

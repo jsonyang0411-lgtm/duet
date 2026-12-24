@@ -72,6 +72,9 @@ def hint(revision, workspace):
         if n in revision["nums"]:
             candidates = " ".join(f"{k}={v['code']}" for k, v in picks.letters_of(m, n).items())
             rows.append(f"第{n}顶 {path} {candidates}")
+    if m.get("mode") == "all":
+        return ("\n【整单多色换款】compare_sheet 用 mode=all。只传下面要改的原图，每张列齐改后所需全部款色，"
+                "不混备选，不重裁。程序按原编号补齐其余图片。\n" + "\n".join(rows))
     return ("\n【换款】只用下面原图核对，禁止重新裁切或用小图。compare_sheet 只传要改的原图和新候选，"
             "程序会按原编号补齐未改项。说备选时按原单字母核对。不确定就保留待核对。\n" + "\n".join(rows))
 

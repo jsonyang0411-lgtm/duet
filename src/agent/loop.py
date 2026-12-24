@@ -150,8 +150,7 @@ class Session:
         self.history: List[Dict[str, Any]] = []
         self.last_handled: Any = None          # what code did with the last operator line (None: it went to the model)
         self.model_text = ""                   # the model's own final words of the last turn ("" when it said none, or code answered)
-        self._read_wait = 0
-        self._gateway_limit = False
+        self._read_limit: Optional[ReadLimited] = None
         self.capped = False                    # the last turn had to be wound up because the steps ran out
         self.stats = metrics.blank()           # the last turn in numbers: round trips to the model and their tokens (``metrics.py``)
         self.on_tool: Any = None               # (tool name, args, answer text, error) after every tool call: the WeChat door reads
@@ -243,8 +242,7 @@ class Session:
         self.ctx.screenshot_calls = 0
         if self.ctx.by != "look" or self.ctx.turn > 1:
             self.ctx.screenshot_reads.clear()
-        self._read_wait = 0
-        self._gateway_limit = False
+        self._read_limit = None
         self.ctx.shared_uids.clear()
         self.ctx.prior_samples.clear()
         self.ctx.exchange_reply, self.ctx.exchange_filed = "", False
@@ -349,8 +347,8 @@ class Session:
                 self.model_text = reply.text
                 return reply.text + ("\n（答复被截断了，没有写完。）" if reply.stop == "length" else "")
             self._run_tools(reply.tool_calls, refuse=last)
-            if self._read_wait and self.ctx.by == "look":
-                raise ReadLimited(self._read_wait, self._gateway_limit)
+            if self._read_limit and self.ctx.by == "look":
+                raise self._read_limit
         self.model_text = reply.text
         return reply.text or "（这一轮用完了允许的步数，没有得出结论。）"
 
@@ -484,9 +482,9 @@ class Session:
                 self.ctx.screenshot_reads.add(target)
         if res.error and res.retry_read_sec:
             with self._tool_lock:
-                if res.retry_read_sec >= self._read_wait:
-                    self._gateway_limit = name in ("chat_read", "chat_list")
-                    self._read_wait = res.retry_read_sec
+                if self._read_limit is None or res.retry_read_sec >= self._read_limit.seconds:
+                    self._read_limit = ReadLimited(res.retry_read_sec, name in ("chat_read", "chat_list"),
+                                                   res.retry_read_platform)
             trace["reason"] = "limit"
         elif res.error and res.issue:
             trace["reason"] = res.issue

@@ -370,6 +370,10 @@ class OpsApp:
             if not _LETTER.match(letter):
                 return self._redirect("/ops/?msg=bad")
             pairs.append([found.group(1), letter])
+        if "mode" in form:
+            if pairs or form["mode"] != ["all"]:
+                return self._redirect("/ops/?msg=bad")
+            return self._submitted({"op": "picks", "pick": pick, "mode": "all"})
         if not pairs:
             return self._redirect("/ops/?msg=nopick")
         return self._submitted({"op": "picks", "pick": pick, "pairs": pairs})

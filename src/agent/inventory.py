@@ -199,6 +199,13 @@ def who(row):
     return "、".join(f"{name or uid[-4:]}（活动剩余{n if n is not None else '未知'}）" for uid, name, n in row.get("links", []))
 
 
+def _wx_catalog(cli, pids):
+    """One read per batch of up to 50 products, only for this scan or locked preview."""
+    ids = sorted(pids)
+    for start in range(0, len(ids), 50):
+        yield from cli.wx_goods(ids[start:start+50]).items()
+
+
 def scan(settings, args, previous=None):
     src = args.get("source")
     check(src in SOURCES and not set(args) - {"source", "product_id", "creator_id", "below", "offset"}, "库存查询参数不对")
@@ -226,10 +233,8 @@ def scan(settings, args, previous=None):
             rows = [link_row(c, k) for c in cli.dy_links(pid, creator).values() for k in c["skus"]]
         else:
             links = cli.wx_links(pid, creator) if src == "wx_links" else {pid: []}
-            ids = sorted(links)
-            for i in range(0, len(ids), 50):
-                for p in cli.wx_goods(ids[i:i+50]).values():
-                    rows.extend(wx_row(p, k, links[p["productId"]]) for k in p["skus"])
+            for pid, p in _wx_catalog(cli, links):
+                rows.extend(wx_row(p, k, links[pid]) for k in p["skus"])
 
     def qty(r):
         if src == "dy_main":
@@ -270,10 +275,8 @@ def _channels(cli, pid, selected):
     return {cid: fresh[cid] for cid in selected}
 
 
-def _wx_plan(cli, pid, rows, delta):
-    goods = cli.wx_goods([pid])[pid]
+def _wx_plan(cli, pid, rows, delta, goods, active):
     skus = index(goods["skus"], "skuId")
-    active = cli.wx_links(pid).get(pid, []) if rows[0]["links"] else []
     desired, lines = {}, []
     for r in rows:
         k = r["id"]
@@ -441,8 +444,15 @@ class StockKind(Kind):
             if src == "dy_links" and mode != "channel":
                 lines.append("独立渠道先补主商品再分配，分配要再过平台检查。主商品和渠道数量不相加。")
             plans = []
+            if mode == "wx":
+                goods = dict(_wx_catalog(held, groups))
+                # ex-list returns every activity even when wx_links filters by a single product.
+                links = held.wx_links() if any(r["links"] for r in rows) else {}
             for pid, items in groups.items():
-                plan, details = (_wx_plan(held, pid, items, delta) if mode == "wx" else _dy_plan(held, pid, items, mode, delta))
+                if mode == "wx":
+                    plan, details = _wx_plan(held, pid, items, delta, goods[pid], links.get(pid, []))
+                else:
+                    plan, details = _dy_plan(held, pid, items, mode, delta)
                 plans.append(plan)
                 lines.extend(details)
             return Preview(True, [safe(x) for x in lines], plans)

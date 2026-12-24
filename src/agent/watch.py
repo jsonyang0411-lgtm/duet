@@ -3688,8 +3688,8 @@ class Watcher(ConsoleDoor, Marking):
         when = f"约 {max(1, int(age // 60))} 分钟前" if isinstance(age, (int, float)) else "早些时候"
         return AGE_NOTE.format(when=when)
 
-    def _operator_turn(self, line: dict) -> None:
-        context = RunContext(marking={"by": "operator", "focus": ""})
+    def _operator_turn(self, line: dict, *, sample_selection=None) -> None:
+        context = RunContext(marking={"by": "operator", "focus": ""}, sample_selection=sample_selection)
         with self._using_run(context), self._metered("operator"):
             try:
                 return self._operator_turn_in_context(line)
@@ -4034,8 +4034,7 @@ class Watcher(ConsoleDoor, Marking):
                 said, reply, entry = picks_mod.expand(self.state, parsed, text, window=window, now=now,
                                                       entry_id=ref[1] if ref else "")
                 if entry is not None:
-                    sheetseen.confirm(self.settings, picks_mod.confirmed_codes(entry, parsed), now=now,
-                                      scope=picks_mod.scope(entry))
+                    picks_mod.record_confirmation(self.settings, entry, parsed, now)
                     picks_mod.resolve(self.state, entry["id"])
                     self._save()
                     if entry["kind"] == "sample":
@@ -4145,7 +4144,7 @@ class Watcher(ConsoleDoor, Marking):
                                                shas=shas)
             if shas or "全对" in words:
                 words += ("\n回「按推荐」选方案，按图单编号回复认图（均不建单）" if short else
-                          "\n「按推荐」只选方案。按编号认图只认首选编码。两者都不批准执行。")
+                          "\n「按推荐」只选方案。认图范围以编号图单说明为准。两者都不批准执行。")
         words = re.sub(r"(?:直接)?回[「“]?全对[」”]?(?:就行)?", "引用带编号的图单说明回复「全对」", words)
         prefix = "" if short else MODEL_MARK + "\n"
         parts = parts_of(words, PART_CHARS - len(prefix) - len(head) - 1)

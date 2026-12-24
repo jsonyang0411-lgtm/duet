@@ -56,13 +56,19 @@ class ToolResult:
     error: bool = False
     retry_read_sec: int = 0  # local CLI budget, never inferred from chat content
     issue: str = ""  # safe classification only, separate from the model-facing text
+    retry_read_platform: str = ""  # only the fixed platform label in a verified CLI refusal
 
 
 class ReadLimited(Exception):
-    def __init__(self, seconds: int, gateway=False):
+    def __init__(self, seconds: int, gateway=False, platform: str = ""):
         self.gateway = gateway
         self.seconds = seconds
-        self.text = (f"网关聊天读取限频，{seconds} 秒后再读" if gateway else f"平台读取过于频繁，{seconds} 秒后再查")
+        if gateway:
+            self.text = f"网关聊天读取限频，{seconds} 秒后再读"
+        elif platform:
+            self.text = f"{platform}读取过于频繁，{(seconds + 59) // 60} 分钟后再查"
+        else:
+            self.text = f"平台读取过于频繁，{seconds} 秒后再查"
         super().__init__(self.text)
 
 

@@ -115,10 +115,10 @@ def store(settings: Any, key: str, text: str, now: Optional[float] = None) -> No
             pass                                    # (not kept: the next look makes its sheet again, as before)
 
 
-def confirm(settings: Any, codes: Dict[str, str], now: Optional[float] = None, *, scope=None) -> None:
-    """Keep ``{picture sha256: code}`` the operator confirmed (``picks.confirmed_codes``)."""
+def confirm(settings: Any, codes: Dict[str, str], now: Optional[float] = None, *, scope=None, multiple=()) -> None:
+    """Only one-to-one matches can answer a future lookup. Retire retries for multi-colour photos too."""
     window = window_sec(settings)
-    if window <= 0 or not codes:
+    if window <= 0 or not (codes or multiple):
         return
     now = time.time() if now is None else float(now)
     with _LOCK:
@@ -127,6 +127,11 @@ def confirm(settings: Any, codes: Dict[str, str], now: Optional[float] = None, *
         for sha, code in codes.items():
             key = sha if scope is None else key_of(scope, "confirmed", [sha])
             data["confirmed"][key] = {"code": str(code)[:64], "at": now, "sha": sha}
+        for sha in multiple:
+            # Supersede a previous single choice (including legacy unscoped entries) in the same update.
+            data["confirmed"].pop(sha, None)
+            data["confirmed"].pop(key_of(scope, "confirmed", [sha]), None)
+            data["seen"][key_of(scope, "handled", [sha])] = {"text": "", "at": now}
         try:
             _save(path, _fresh(data, now, window))
         except OSError:

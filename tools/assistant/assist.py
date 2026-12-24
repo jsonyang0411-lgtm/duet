@@ -134,7 +134,7 @@ SCRATCH = "assistant"                     # in HOME_DIR: previews/, sheets/, mad
 PREVIEW_MINUTES = 30                      # a preview stays good for a create this long (assistant.json: 5–240)
 LOCK_WAIT_SEC = 60                        # a read waits this long for the platform CLI lock (assistant.json: 1–300)
 CREATE_LOCK_WAIT_SEC = 45                 # a create (well under Claude Code's 120 s command timeout; 1–90)
-READS_PER_10MIN = 30                      # platform commands run by the tool in 10 minutes, at most (5–200)
+READS_PER_10MIN = 30                      # per platform family in 10 minutes, at most (5–200)
 RECENT_DAYS = 7                           # the bot's SECOND_ORDER_DAYS: a sample order for her within these is a second one
 GAP_SEC = 3.0                             # between two 聚水潭 reads (聚水潭 answers EMPTY when called too fast)
 EMPTY_RETRY_SEC = 10.0                    # an empty answer that cannot be true: asked once more after this
@@ -358,56 +358,86 @@ def note_spec(path: str) -> None:
 # ── how often the platforms are asked: a limit across runs (review 2026-12-01) ───────────────────────────────────
 
 READS_FILE = "reads.json"
+READ_NAMES = {"jst": "聚水潭", "dy": "抖店", "xhs": "小红书", "wx": "微信小店",
+              "tb": "淘宝", "doc": "腾讯文档", "other": "其他平台"}
+
+
+class ReadLimit(Refused):
+    """A local budget refusal, never a missing stock observation."""
 
 
 def _reads(now: float) -> list:
-    data, _ = read_json(scratch() / READS_FILE)
-    times = (data or {}).get("at") if isinstance((data or {}).get("at"), list) else []
-    return [t for t in times if isinstance(t, (int, float)) and now - 600 < t <= now + 5]
+    """Keep all families under one file lock. Legacy bare timestamps age out in their original window."""
+    path = scratch() / READS_FILE
+    if not path.exists():
+        return []
+    data, _ = read_json(path)
+    if not isinstance((data or {}).get("at"), list):
+        raise OSError("读取计数文件损坏或不可读")
+    kept = []
+    for entry in data["at"]:
+        at = entry.get("at") if isinstance(entry, dict) else entry
+        if type(at) in (int, float) and now - 600 < at <= now + 5:
+            family = entry.get("platform") if isinstance(entry, dict) else None
+            kept.append({"platform": family, "at": at} if isinstance(family, str) and family in READ_NAMES else at)
+    return kept
 
 
-def note_read(env=None) -> None:
+def _check_reads(env, platform, entries, now):
+    # An unlabelled read could have used any one of the sessions. Count it once in each until it expires.
+    done = [e["at"] if isinstance(e, dict) else e for e in entries
+            if not isinstance(e, dict) or e["platform"] == platform]
+    limit = int(number(env["mine"], "reads_per_10min", READS_PER_10MIN, 5, 200))
+    if len(done) >= limit:
+        # A write's uninterruptible read-back (or a lowered limit) can put a bucket over capacity.
+        wait = math.ceil((sorted(done)[-limit] + 600 - now) / 60)
+        raise ReadLimit(f"最近 10 分钟助手已经读了 {len(done)} 次平台数据（{READ_NAMES[platform]}）："
+                        f"平台读取过于频繁，先停一下，过 {wait} 分钟再查，以免触发验证码")
+
+
+def reads_left(env: dict, platform: str = "jst") -> None:
+    """An early check only. The actual reservation is always made under reads.lock."""
+    now = time.time()
+    try:
+        _check_reads(env, platform, _reads(now), now)
+    except (OSError, UnicodeError):
+        raise ReadLimit("无法读取平台计数，暂停查询") from None
+
+
+def note_read(env=None, platform: str = "jst") -> None:
     """Reserve one platform read across concurrent workers. Never interrupt a write's own read-back."""
     if platforms is None:
         raise Refused("平台读取计数锁不可用，请检查助手安装")
     try:
         with platforms.CliLock(scratch() / "reads.lock", wait=LOCK_WAIT_SEC):
-            if env is not None:
-                reads_left(env)
             now = time.time()
-            write_private(scratch() / READS_FILE, {"at": [*_reads(now), now]})
-    except OSError:
+            entries = _reads(now)
+            if env is not None:
+                _check_reads(env, platform, entries, now)
+            entries.append({"platform": platform, "at": now})
+            write_private(scratch() / READS_FILE, {"at": entries})
+    except (OSError, UnicodeError):
         if env is not None:
-            raise Refused("无法记录平台读取次数，暂停查询") from None
+            raise ReadLimit("无法记录平台读取次数，暂停查询") from None
 
 
 def counted_runs() -> None:
-    """Every platform command the tool runs (``platforms.run_cli``: 聚水潭, 抖店, 千帆, hat_match) is written down in
-    reads.json (the last 10 minutes only). Local matching with --no-stock runs
-    the one it wraps (``_assistant_real``), not counted."""
-    if getattr(platforms.run_cli, "_assistant_counted", False):
+    """Charge the CLI actually used, not the order's creator platform or source shop."""
+    # The worker may already be loaded by another assistant instance in this process.
+    owner = getattr(platforms.run_cli, "_assistant_counted", None)
+    if owner is _STATE:
         return
-    real = platforms.run_cli
+    real = platforms.run_cli._assistant_real if isinstance(owner, dict) else platforms.run_cli
+    families = {Path(path).name: family for family, path in platforms.CLI_FILES.items()}
 
-    def run_cli(*args, **kwargs):
-        note_read(_STATE.get("read_env"))
-        return real(*args, **kwargs)
+    def run_cli(argv, *args, **kwargs):
+        script = str(argv[1]).replace("\\", "/").rsplit("/", 1)[-1] if len(argv) > 1 else ""
+        note_read(_STATE.get("read_env"), families.get(script, "other"))
+        return real(argv, *args, **kwargs)
 
-    run_cli._assistant_counted = True
+    run_cli._assistant_counted = _STATE
     run_cli._assistant_real = real
     platforms.run_cli = run_cli
-
-
-def reads_left(env: dict) -> None:
-    """Refused when READS_PER_10MIN platform commands ran in the last 10 minutes (the model may run the read commands
-    in a loop: 聚水潭 then asks for a verification on the session the worker shares)."""
-    now = time.time()
-    limit = int(number(env["mine"], "reads_per_10min", READS_PER_10MIN, 5, 200))
-    done = _reads(now)
-    if len(done) >= limit:
-        wait = int(600 - (now - min(done))) // 60 + 1
-        raise Refused(f"最近 10 分钟助手已经读了 {len(done)} 次平台：平台读取过于频繁，先停一下，过 {wait} 分钟再查（查得太密聚水潭会要验证码，"
-                      "机器人用的是同一个登录）")
 
 
 # ── the platform CLI lock and 聚水潭 reads ───────────────────────────────────────────────────────────────────────
@@ -617,7 +647,6 @@ def cmd_doctor(env: dict, args) -> int:
     if not args.offline and cfg["dirs"]:
         say("登录（各读一行，只读）：")
         try:
-            reads_left(env)
             locked(env, lambda: login_lines(env))
         except Refused as e:
             say(f"  {e}")
@@ -645,7 +674,15 @@ def login_lines(env: dict) -> None:
         except Refused as e:
             say(f"  聚水潭：{e}")
         time.sleep(GAP_SEC)
-    result = platforms.login_check(cfg)
+    dirs = dict(cfg["dirs"])
+    for platform in platforms.LOGIN_PLATFORMS:
+        if platform in dirs:
+            try:
+                reads_left(env, platform)
+            except ReadLimit as exc:
+                say(f"  {exc}")
+                del dirs[platform]
+    result = platforms.login_check({**cfg, "dirs": dirs})
     for platform, entry in (result.get("platforms") or {}).items():
         stop = (entry or {}).get("stopped")
         name = {"dy": "抖店", "xhs": "小红书千帆"}.get(platform, platform)
@@ -2243,8 +2280,8 @@ def indexed_hat(argv, opts, timeout, tool_env):
 def sheet_run(env: dict, pairs: list, *, trial: bool = False, budget: float = 0.0) -> tuple:
     """``hat_match.py sheet <her picture>=<code> … --json --out <sheets>/<time>`` (the bot's own sheet: her picture,
     the shop's model photos of that hat, the colour's own photo; 「！要再看」 on a row that does not look right), under
-    the platform CLI lock (it may ask 聚水潭 for a SKU photo; counted as a read).  ``trial`` (doctor's): HAT_NO_JST=1
-    (hat_match.py asks 聚水潭 nothing), not counted.  ``(path | None, rows, problem, notes)``: ``notes`` what was got
+    the platform CLI lock. Only the legacy kit may ask 聚水潭 for a SKU photo. The local renderer (daemon or
+    single-shot) and doctor's trial set HAT_NO_JST=1. ``(path | None, rows, problem, notes)``: ``notes`` what was got
     round on the way (a GBK answer, lines around the JSON, a path that did not open).  ``budget`` (seconds, `sheet`'s
     own: ``sheet_budget``): the run is stopped after it when it is shorter than the index's ``sheet_timeout_sec``."""
     if draft_context is None or platforms is None:
@@ -2269,19 +2306,27 @@ def sheet_run(env: dict, pairs: list, *, trial: bool = False, budget: float = 0.
     argv = [str(opts["hat_python"]), str(opts["hat_index"] / "hat_match.py"), "sheet",
             *(f"{Path(p).resolve()}={code}" for p, code in pairs), "--json", "--out", str(out)]
     cfg = env["cfg"]
-    tool_env = {**draft_context._tool_env(platforms.cli_env(cfg) if cfg.get("node") else None), **HAT_ENV,
-                **({"HAT_NO_JST": "1"} if trial else {})}
+    tool_env = {**draft_context._tool_env(platforms.cli_env(cfg) if cfg.get("node") else None), **HAT_ENV}
     if not trial:
         argv[:2] = hat_refresh.command(opts, tool_env, (env["settings"].get("agent") or {}).get("hat_auto_refresh", True) is True)
+    local = trial or (argv[1] == "-B" and Path(argv[2]).resolve() == hat_daemon.RUNTIME)
+    if local:
+        tool_env["HAT_NO_JST"] = "1"
     timeout = float(opts["sheet_timeout_sec"])
     if budget and budget > 0:
         timeout = min(timeout, float(budget))
+
+    def render():
+        if not local:
+            note_read(env, "jst")
+        return indexed_hat(argv, opts, timeout, tool_env)
+
     try:
-        if not trial:
-            note_read(env)
-        run = locked(env, lambda: indexed_hat(argv, opts, timeout, tool_env))
+        run = locked(env, render)
     except Refused as e:
         _remove_folder(out)
+        if isinstance(e, ReadLimit):
+            raise
         return None, [], str(e), []
     path, rows, problem, notes = sheet_answer(run, len(pairs), out, Path(opts["hat_index"]))
     if problem:
@@ -2571,7 +2616,8 @@ ATLAS_TEXT = 96                           # px under a hat: two lines
 ATLAS_HEAD = 76
 ATLAS_FOOT_PX = 110
 ATLAS_FOOT = "引用带编号的说明回「退样 1A 2C 3D」或「退样全对」"
-PICK_FOOT = "引用带编号的说明回「全对」或「认款 1A 2B 3A」"
+PICK_FOOT = "引用编号回「全对」只认每图首选，或回「认款 1A 2B」"
+ALL_COLOURS_FOOT = "整单多色 · 引用编号回「全对」确认所列全部款色"
 PICK_LEFT = 150                           # px left of a grouped sheet's rows: the letter and its marks
 PICK_HEAD = 70
 PICK_GREEN = "#1a9a3a"
@@ -2602,15 +2648,16 @@ def short_colour(colour: str, most: int = 6) -> str:
 file_sha = chat_format.file_sha
 
 
-def write_picks(picture: Path, mapping: dict) -> None:
+def write_picks(picture: Path, mapping: dict) -> bool:
     """``<picture>.picks.json`` (0600): the map of a sheet the operator can answer by numbers and letters."""
     target = Path(str(picture) + PICKS_SIDECAR)
     try:
         fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(mapping, f, ensure_ascii=False)
+        return True
     except OSError:
-        pass                                               # (the picture is still there: answered in words, not by letters)
+        return False                                       # (the picture is still there: answered in words, not by letters)
 
 
 def picture_shas(pictures: dict) -> dict:
@@ -2845,7 +2892,7 @@ def grouped_pairs(pairs: list, sent: set) -> list:
     return out
 
 
-def group_sheet(env: dict, path, pairs: list, sent: set) -> tuple:
+def group_sheet(env: dict, path, pairs: list, sent: set, *, mode="candidate") -> tuple:
     """The grouped sheet made of a comparison sheet whose rows are all one height (the index's own, or ``local_sheet``):
     ``(path | None, map | None)``; None when Pillow is missing or the sheet's rows cannot be told apart."""
     try:
@@ -2874,11 +2921,14 @@ def group_sheet(env: dict, path, pairs: list, sent: set) -> tuple:
     huge, big, mid, small = (draft_context._font(ImageFont, size) for size in (56, 40, 28, 22))
     names = code_names(env.get("catalog"))
     mapping = {"kind": "sample", "creator": "", "pictures": {}, "groups": {}, "best": {}}
+    whole = mode == "all"
+    if whole:
+        mapping["mode"] = mode
     y = 0
     for k, (photo, rows) in enumerate(groups, 1):
         if k > 1:
             draw.rectangle([0, y, width, y + 8], fill="#222222")
-        draw.text((20, y + 16), f"第 {k} 顶", fill="black", font=big)
+        draw.text((20, y + 16), f"第 {k} 张图" if whole else f"第 {k} 顶", fill="black", font=big)
         draw.text((200, y + 26), _fit(draw, f"（她的图：{Path(photo).name}）", small, width - 220), fill="#555555", font=small)
         y += PICK_HEAD
         group = {}
@@ -2886,7 +2936,9 @@ def group_sheet(env: dict, path, pairs: list, sent: set) -> tuple:
             letter = pick_label(j)
             canvas.paste(sheet.crop((0, i * row_h, sheet.width, (i + 1) * row_h)), (PICK_LEFT, y))
             _letter_box(draw, 30, y + 20, letter, huge)
-            if j == 0:
+            if whole:
+                draw.text((26, y + 104), "全选", fill=PICK_GREEN, font=big)
+            elif j == 0:
                 draw.rectangle([PICK_LEFT - 6, y - 2, width - 2, y + row_h + 2], outline=PICK_GREEN, width=8)
                 draw.text((26, y + 104), "首选", fill=PICK_GREEN, font=big)
             else:
@@ -2900,16 +2952,20 @@ def group_sheet(env: dict, path, pairs: list, sent: set) -> tuple:
         y += 14
         mapping["pictures"][str(k)] = Path(photo).as_posix()
         mapping["groups"][str(k)] = group
-        mapping["best"][str(k)] = "A"
+        if not whole:
+            mapping["best"][str(k)] = "A"
     draw.rectangle([0, height - ATLAS_FOOT_PX, width, height], fill="#fff4d6")
-    draw.text((24, height - ATLAS_FOOT_PX + 30), PICK_FOOT, fill="black", font=big)
+    foot = ALL_COLOURS_FOOT if whole else PICK_FOOT
+    foot_font = next((f for f in (big, mid) if draw.textlength(foot, font=f) <= width - 48), small)
+    draw.text((24, height - ATLAS_FOOT_PX + 30), foot, fill="black", font=foot_font)
     target = Path(path).with_name(Path(path).stem + "-picks.jpg")
     try:
         canvas.save(str(target), "JPEG", quality=LOCAL_QUALITY)
     except OSError:
         return None, None
     mapping["shas"] = picture_shas({str(k): photo for k, (photo, _) in enumerate(groups, 1)})
-    write_picks(target, mapping)
+    if not write_picks(target, mapping):
+        return None, None
     return target, mapping
 
 
@@ -2917,10 +2973,15 @@ def grouped_lines(lines: list, path, grouped, mapping: dict) -> list:
     """``sheet_lines`` of a sheet that was grouped: the first line names the grouped picture, the letters follow."""
     out = list(lines)
     out[0] = out[0].replace(str(path), str(grouped), 1)
-    out.insert(1, "  （按她的图分组：每组 A 是首选（绿框）、B、C 是备选，标「[已寄样]」的是她寄样单里有的；"
-                  "店主引用带编号的说明回「全对」或「认款 1A 2B」，程序会把字母翻成编码）")
+    whole = mapping.get("mode") == "all"
+    if whole:
+        out.insert(1, "  （整单多色，同图各色都要。店主引用带编号的说明回「全对」，确认所列全部编码。）")
+    else:
+        out.insert(1, "  （按她的图分组：每组 A 是首选（绿框）、B、C 是备选，标「[已寄样]」的是她寄样单里有的；"
+                      "店主引用带编号的说明回「全对」或「认款 1A 2B」，全对只认每图首选）")
+    unit = "张图" if whole else "顶"
     for number, group in (mapping.get("groups") or {}).items():
-        out.append(f"  第 {number} 顶 {mapping['pictures'][number]}：" + "；".join(
+        out.append(f"  第 {number} {unit} {mapping['pictures'][number]}：" + "；".join(
             f"{letter} {c['code']}" + (f" {SENT_TAG}" if c.get("sent") else "") for letter, c in group.items()))
     return out
 
@@ -3053,12 +3114,12 @@ def freeze_pairs(env, pairs, revision):
 
 def cmd_sheet(env: dict, args) -> int:
     pairs = parse_pairs(args.pairs)
+    mode = getattr(args, "mode", "candidate")
     revision = getattr(args, "originals", "")
     pairs = freeze_pairs(env, pairs, revision)
     sent, sent_said = (sent_codes(env, args.creator, args.priority) if (args.creator or args.priority)
                        else (set(), ""))
     pairs = grouped_pairs(pairs, set() if revision else sent)   # (P12: her picture's rows together, her sent hats first)
-    reads_left(env)
     budget = sheet_budget(env, len(pairs))
     path, rows, problem, _ = sheet_run(env, pairs, budget=budget)
     lines = sheet_lines(path, rows, pairs, problem)
@@ -3067,9 +3128,9 @@ def cmd_sheet(env: dict, args) -> int:
         if made is not None:
             path, rows, lines, problem = made, plain, local_sheet_lines(made, plain, pairs, problem), ""
     if path is not None and not problem:
-        grouped, mapping = group_sheet(env, path, pairs, sent)
-        if revision and (not grouped or not Path(str(grouped) + PICKS_SIDECAR).is_file()):
-            raise Refused("换款对图单未能保留原编号，暂停认款。")
+        grouped, mapping = group_sheet(env, path, pairs, sent, mode=mode)
+        if not grouped and (revision or mode == "all"):
+            raise Refused("换款对图单未能保留原编号，暂停认款。" if revision else "整单多色对图单未能保留全部编号，暂停认款。")
         if grouped is not None:
             lines = grouped_lines(lines, path, grouped, mapping)
     if sent_said:
@@ -3517,8 +3578,12 @@ def spec_kind(spec: dict) -> str:
     raise Refused("单子要么是寄样单（有 hats），要么写明 action（模板：template sample / return / commission / link / koulin）")
 
 
-class MissingShopCode(Refused):
-    """Only an uncovered code can select the alternate source."""
+class ErpCandidate(Refused):
+    """Only a missing code or verified XHS delivery variants may use the warehouse."""
+
+    def __init__(self, reason, delivery_codes):
+        super().__init__(reason)
+        self.delivery_codes = delivery_codes
 
 
 def hats_to_items(catalog: dict, shop: str, hats) -> tuple:
@@ -3530,6 +3595,7 @@ def hats_to_items(catalog: dict, shop: str, hats) -> tuple:
         raise Refused("hats 要列出寄哪几顶：每顶写它的编码（比如 \"A7260000000A-F\"）")
     items_part = ((catalog.get("platforms") or {}).get(shop) or {}).get("items") or []
     rows, seen = [], set()
+    missing, delivery_codes, disabled = [], {}, []
     for hat in hats:
         hat = {"code": hat} if isinstance(hat, str) else hat
         if not isinstance(hat, dict) or set(hat) - {"code", "sku_id", "qty", "photo", "item_id", "title"}:
@@ -3561,8 +3627,14 @@ def hats_to_items(catalog: dict, shop: str, hats) -> tuple:
         if hat.get("sku_id") not in (None, ""):
             places = [(i, s) for i, s in places if str(s.get("id")) == str(hat["sku_id"]).strip()]
         if not places:
-            raise MissingShopCode(f"编码 {code} 不在{SHOP_NAMES[shop]}的商品目录里：先 products {code} 看看是哪家店的、写对了没有")
+            missing.append(code)
+            continue
+        if any(sample_goods.disabled(i) or sample_goods.disabled(s) for i, s in places):
+            disabled.append(code)
         if len(places) > 1:
+            if shop == "xhs" and sample_goods.delivery_variants(places):
+                delivery_codes[code] = len(places)
+                continue
             raise Refused(f"编码 {code} 在{SHOP_NAMES[shop]}有 {len(places)} 个 SKU（"
                           + "；".join(f"SKU {s.get('id')}「{s.get('name') or ''}」商品 {i.get('id')}" for i, s in places)
                           + "）：在这一顶里加 \"sku_id\" 选一个")
@@ -3571,6 +3643,15 @@ def hats_to_items(catalog: dict, shop: str, hats) -> tuple:
         rows.append({"code": code, "item_id": str(item.get("id")), "sku_id": str(sku.get("id")),
                      "sku_name": str(sku.get("name") or ""), "title": str(item.get("title") or ""),
                      "qty": qty, "photo": str(hat.get("photo") or "").strip(), "live": False})
+    # Check every row first. An early miss must not conceal an unrelated ambiguity.
+    if delivery_codes:
+        if disabled:
+            raise Refused("小红书商品或 SKU 已停用、停卖或停补，请核实：" + "、".join(disabled))
+        raise ErpCandidate("小红书同编码有多个发货档，请核对指定来源并填写 sku_id：" + "、".join(delivery_codes),
+                           delivery_codes)
+    if missing:
+        raise ErpCandidate(f"编码 {'、'.join(missing)} 不在{SHOP_NAMES[shop]}的商品目录里："
+                           f"先 products {missing[0]} 看看是哪家店的、写对了没有", {})
     if shop == "erp":
         return [{"code": r["code"], "qty": r["qty"]} for r in rows], rows
     items: list = []
@@ -3663,11 +3744,14 @@ def sample_action(spec: dict, catalog: Optional[dict], limits: Optional[dict] = 
     receiver = chat_numbers(spec, receiver_of(spec.get("receiver")))
     try:
         items, rows = hats_to_items(catalog, shop, hats)
-    except MissingShopCode:
-        if not fallback:
+    except ErpCandidate as exc:
+        if not fallback or (exc.delivery_codes and (platform != "xhs" or any(refs))):
             raise
         shop = "erp"
         items, rows = hats_to_items(catalog, shop, hats)
+        for row in rows:
+            if row["code"] in exc.delivery_codes:
+                row["delivery_variants"] = exc.delivery_codes[row["code"]]
     for row, ref in zip(rows, refs):
         if ref:
             row["reference"] = ref
@@ -4953,6 +5037,8 @@ def prepare_sample(env, spec, action, rows, *, held=False):
             return jst_read(env, words, command=command)
         try:
             return query() if held else locked(env, query)
+        except ReadLimit:
+            raise
         except Refused as exc:
             raise sample_goods.ReadFailure(str(exc)) from None
 
@@ -4961,6 +5047,13 @@ def prepare_sample(env, spec, action, rows, *, held=False):
             stock = sample_goods.warehouse(read, rows)
         except sample_goods.ReadFailure as exc:
             stock = {r["code"]: dict(virtual=None, available=None, why=str(exc)) for r in rows}
+        # A delivery choice is dispensable only when every exact warehouse SKU was verified.
+        # Do not route a missing code through the unrelated shop-goods recovery path.
+        if any(r.get("delivery_variants") for r in rows):
+            unresolved = [f"{c}（{s['why']}）" for c, s in stock.items() if not s.get("style")]
+            if unresolved:
+                raise Refused("小红书发货档无法唯一定位，ERP 仓库缺码或明细未核实：" + "、".join(unresolved)
+                              + "。请核对整单，不换店、不拆单。")
         missing = [c for c, s in stock.items() if s.get("missing")]
         if missing and action["shop"] == "erp":
             if spec.get("shop"):
@@ -4990,7 +5083,8 @@ def sample_evidence(rows, stock):
         return digest([[r["code"], r["qty"], r["sku_name"], r.get("shop_pic"),
                         file_sha(r["photo"]) if r.get("photo") else None,
                         sample_goods.grade(stock[r["code"]]), stock[r["code"]].get("style"),
-                        stock[r["code"]].get("colour"), stock[r["code"]].get("size")] for r in rows])
+                        stock[r["code"]].get("colour"), stock[r["code"]].get("size"),
+                        *([r["delivery_variants"]] if r.get("delivery_variants") else [])] for r in rows])
     except OSError:
         raise Refused("对图原图缺失，请找回原图后重新预览") from None
 
@@ -5016,7 +5110,6 @@ def cmd_preview(env: dict, args, again: bool = False) -> int:
     kind, action, rows = action_of(spec, env)
     if again and kind != SAMPLE:
         raise Refused("preview-again 只给寄样单用（她 7 天内已经有寄样单、要再寄一张时）")
-    reads_left(env)
     now = time.time()
     if kind == SAMPLE:
         action, rows, stock = prepare_sample(env, spec, action, rows)
@@ -5045,8 +5138,10 @@ def cmd_preview(env: dict, args, again: bool = False) -> int:
         # This is the final order sheet. Each row names one chosen colour, even for a shared collage.
         pictures = {str(n): photo for n, (photo, _) in enumerate(pairs, 1)}
         groups = {str(n): {"A": {"code": code}} for n, (_, code) in enumerate(pairs, 1)}
+        shared = len(set(pictures.values())) < len(pictures)
         write_picks(sheet[0], {"kind": "sample", "pictures": pictures, "shas": picture_shas(pictures),
-                               "groups": groups, "best": dict.fromkeys(groups, "A")})
+                               "groups": groups, "mode": "all" if shared else "candidate",
+                               "best": {} if shared else dict.fromkeys(groups, "A")})
     blocks, recent, why = (bot_checks(env, kind, every, now) if kind in WRITABLE else ([], [], ""))
     tblocks, trecent = tool_checks(kind, every, now) if kind in WRITABLE else ([], [])
     blocks += tblocks
@@ -5056,6 +5151,11 @@ def cmd_preview(env: dict, args, again: bool = False) -> int:
             for fact in step.get("facts") or []:
                 if fact.get("label") == "仓库商品":
                     fact["value"] = fact["value"].removesuffix("（库存风险，请人工确认）")
+        delivery = {r["code"]: r["delivery_variants"] for r in rows if r.get("delivery_variants")}
+        if delivery:
+            tiers = "双" if max(delivery.values()) == 2 else "多"
+            block.setdefault("facts", []).append({
+                "label": "来源复核", "value": f"已因小红书{tiers}发货档 SKU 自动按 ERP 编码整单预览，同码涉及 " + "、".join(delivery)})
         block.setdefault("facts", []).extend(sample_goods.facts(rows, stock, data))
         if any(r.get("recovered") for r in rows):
             block["facts"].append({"label": "来源复核", "value": "仓库缺码，已按店铺商品整单重选，请人工核对图片、规格和数量"})
@@ -6028,7 +6128,7 @@ def _doc(env: dict, args) -> int:
         say(*tdocs.paste_lines(plan))
         return tdocs.EXIT_OK
     if not getattr(args, "write", False):
-        note_read(env)
+        note_read(env, "doc")
     if args.doc == "info":
         say(*tdocs.info_lines(doc_connector(env, file_id), tab))
         return tdocs.EXIT_OK
@@ -6244,6 +6344,8 @@ def parser() -> argparse.ArgumentParser:
     rl.add_argument("link", nargs="+", metavar="链接", help="她发来的链接（或者整段分享文字）")
     rl.add_argument("--json", action="store_true")
     s = add("sheet", "对图单")
+    s.add_argument("--mode", choices=("candidate", "all"), default="candidate",
+                   help="candidate 每图选一项，齐色或多色整单用 all 确认每图所列全部编码")
     s.add_argument("--originals", default="", help=argparse.SUPPRESS)
     s.add_argument("pairs", nargs="+", help="她的图=编码")
     m = add("match", f"看图认款（帽子图库，本地、只读）：每张图最像的几款和编码，最多 {MATCH_MAX} 张")

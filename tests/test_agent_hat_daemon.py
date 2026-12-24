@@ -409,6 +409,8 @@ def test_agent_tools_preview_and_return_share_one_process(pc, live, fake_platfor
     assert events(pc.index, "model") == events(pc.index, "inference") == events(pc.index, "colour") == 1
     assert events(pc.index, "match") == 2 and events(pc.index, "sheet") == 3
     assert all("--execute" not in c["argv"] for c in pc.node.calls())
+    # The offline comparison in the sample preview and the other two sheets cost no JST reads.
+    assert len(store.read(pc.home / "assistant" / "reads.json")["at"]) == len(pc.node.calls())
     process = next(iter(manager._clients.values())).proc
     manager.close_all()
     assert process.poll() == 0 and not manager._clients
@@ -422,6 +424,18 @@ def test_disabled_preserves_single_shot_and_create_never_inherits_pipe(pc, live)
     assert events(pc.index, "model") == 2 and not manager._clients
     with manager.bridge(live, ["create"], {}, 10) as channel:
         assert channel == {}
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_local_sheet_still_works_with_full_legacy_read_budget(pc, live, enabled):
+    path = pc.home / "assistant" / "reads.json"
+    path.parent.mkdir(exist_ok=True)
+    store.atomic(path, {"at": [time.time()] * 30})
+    before = path.read_bytes()
+    settings = live if enabled else dataclasses.replace(live, hat_daemon={"enabled": False})
+    rc, out, err = assist.run(settings, pc.ws, ["sheet", "图片/1.jpg=" + CODE_A])
+    assert not rc and CODE_A in out, (out, err)
+    assert not pc.node.calls() and path.read_bytes() == before
 
 
 @pytest.mark.parametrize("change", [None, False, {"enabled": 1}, {"idle_sec": 0}, {"cache_max": -1}, {"typo": 10}])

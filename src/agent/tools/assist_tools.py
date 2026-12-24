@@ -290,13 +290,18 @@ def _command_result(ctx, argv, spec, args, completed):
         refusal = out if code == 1 else ""
         if argv[0] == "doc" and code == 2 and out.startswith("拒绝："):
             refusal = out[3:]
-        wait = re.fullmatch(r"最近 10 分钟助手已经读了 [0-9]+ 次平台(?:和聊天：|：平台读取过于频繁，)先停一下，过 ([1-9]|1[01]) 分钟再查"
-                            r"（查得太密聚水潭会要验证码，机器人用的是同一个登录）", refusal)
-        seconds = int(wait[1]) * 60 if wait and spec.kind == READ else 0
+        wait = re.fullmatch(r"最近 10 分钟助手已经读了 [0-9]+ 次平台数据（(?P<platform>聚水潭|抖店|小红书|微信小店|淘宝|腾讯文档|其他平台)）："
+                            r"平台读取过于频繁，先停一下，过 (?P<minutes>[1-9]|1[01]) 分钟再查，以免触发验证码", refusal)
+        if not wait:
+            wait = re.fullmatch(r"最近 10 分钟助手已经读了 [0-9]+ 次平台(?:和聊天：|：平台读取过于频繁，)先停一下，过 (?P<minutes>[1-9]|1[01]) 分钟再查"
+                                r"（查得太密聚水潭会要验证码，机器人用的是同一个登录）", refusal)
+        seconds = int(wait["minutes"]) * 60 if wait and spec.kind == READ else 0
+        platform = wait.groupdict().get("platform", "") if seconds else ""
         gateway = re.fullmatch(r"网关聊天读取限频，请过 ([1-9]|[1-5][0-9]|6[01]) 秒再读", out)
         if gateway and code == 1 and argv[0] in ("chat", "chats"):
             seconds = int(gateway[1])
-        return ToolResult(fit_text(shown), untrusted=spec.untrusted, error=True, retry_read_sec=seconds)
+        return ToolResult(fit_text(shown), untrusted=spec.untrusted, error=True, retry_read_sec=seconds,
+                          retry_read_platform=platform)
     data = None
     if spec.as_json:
         try:
@@ -446,6 +451,9 @@ def seen_run(ctx: Ctx, spec: "Spec", args: dict) -> ToolResult:
     if not ctx.focus or sheetseen.window_sec(ctx.settings) <= 0:
         return lookup()
     parts, pictures = _seen_parts(ctx, argv)
+    # A single code cached for a photo cannot stand in for a whole colour list. Still cache the exact call.
+    if spec.name == "compare_sheet" and argv[-2:] == ["--mode", "all"]:
+        pictures = []
     done = sheetseen.confirmed(ctx.settings, [sha for _, sha in pictures], scope=scope)
     notes = [CONFIRMED_NOTE.format(when=time.strftime("%m-%d %H:%M", time.localtime(done[sha]["at"])), picture=given,
                                    code=done[sha]["code"]) for given, sha in pictures if sha in done]
@@ -726,9 +734,16 @@ def _cut(ctx, a):
 def _sheet(ctx, a):
     pairs = [f"{path_of(ctx, p.get('picture') if isinstance(p, dict) else None)}="
              f"{code_of(p.get('code') if isinstance(p, dict) else None)}" for p in items(a, "pairs", 1, 24)]
+    mode = choice(a, "mode", ("candidate", "all"))
     if getattr(ctx, "sheet_revision", None):
-        return revision.rebuild(ctx.sheet_revision, ctx.workspace, pairs)
-    return ["sheet", *pairs, *_sent(a)]
+        original = ctx.sheet_revision["entry"]["map"].get("mode", "candidate")
+        if mode and mode != original:
+            raise ToolError("换款要沿用原单确认方式，改为整单多色或候选比对请重新出完整对图单。")
+        mode = original
+        argv = revision.rebuild(ctx.sheet_revision, ctx.workspace, pairs)
+    else:
+        argv = ["sheet", *pairs, *_sent(a)]
+    return argv + (["--mode", "all"] if mode == "all" else [])
 
 
 def _template(ctx, a):
@@ -818,12 +833,14 @@ def specs() -> List[Spec]:
              "多于 4 张时其余的用 view_image 的 paths 一次看。切歪了改数字再切。",
              {"picture": S, "box": {"type": "array", "items": {"type": "number"}}, "grid": S}, ["picture", "box"], _cut, kind=LOCAL,
              pieces=True),
-        Spec("compare_sheet", "出对图单：每一行是她的图 | 店里这一款的模特图 | 这个颜色的图，下面写编码。pairs 是 [{picture, code}]，一张图一个编码"
-             "（拿不准的同一张图写几次、各配一个编码，最像的写在前面）。程序按她的图分组：每组 A 是首选、B C 备选，店主引用带编号的说明回「全对」或「认款 1A 2B」程序翻成编码。"
+        Spec("compare_sheet", "出三栏对图单（她的图 | 模特图 | 该色单品图）。pairs 是 [{picture, code}]，同图多码每码写一行。"
+             "默认 mode=candidate 每图选一，A 首选、B C 备选，回「全对」只认首选，也可回「认款 1A 2B」。"
+             "明确齐色或同图多色都要时用 mode=all，只列本批要寄的全部款色，不混备选。店主引用带编号的说明回「全对」即确认所有编码。"
              "creator / priority_codes 同 hat_match：她寄样单里有的排前面、标 [已寄样]。"
              "只给店主看，不发给达人（微信里程序会自动把对图单发给店主，不用自己再贴）；「！要再看」的行要店主仔细看。",
              {"pairs": {"type": "array", "items": {"type": "object", "properties": {"picture": S, "code": S},
                                                     "required": ["picture", "code"]}},
+              "mode": {"type": "string", "enum": ["candidate", "all"]},
               "creator": S, "priority_codes": {"type": "array", "items": S}}, ["pairs"], _sheet, kind=LOCAL, sheet=True,
              heavy=True),
         Spec("order_template", "单子的样子（编的值）：sample 寄样单、return 退样单、loan 借样单、commission 专属佣金、link 专属链接、koulin 口令。"
