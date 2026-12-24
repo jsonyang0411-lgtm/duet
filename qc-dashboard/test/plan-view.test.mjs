@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  budgetProgress, hourLabels, isRunning, liveOptions, modeName, planGoal, reportOptions,
+  budgetProgress, costControlGoal, hourLabels, isRunning, liveOptions, modeName, planGoal, reportOptions,
   reportQuery, sectionNote, selectLive, spendHistory,
 } from '../public/plan-view.mjs';
 
@@ -95,4 +95,21 @@ test('旧归档按原始模式标记，全天分时在手机和桌面均保留�
     assert.equal(ticks.at(-1), 24);
     assert.ok(ticks.length <= Math.floor(width / 62) + 1);
   }
+});
+
+test('放量页匹配同达人同场景控成本目标，选中控本时只读自身', () => {
+  const data = fixture();
+  const plans = data.plans.main;
+  const follow = selectLive(data, 'follow');
+  const goal = () => costControlGoal(follow, plans);
+  assert.equal(goal(), 11.5);
+  assert.equal(costControlGoal(selectLive(data, 'day:7'), plans), 11.5);
+  plans.push({ ...plans[1], id: '105', roi2Goal: 8 });
+  assert.equal(goal(), null);
+  plans.at(-1).isDelivering = true;
+  assert.equal(goal(), 8);
+  assert.equal(costControlGoal(selectLive(data, 'plan:102'), plans), 11.5);
+  plans.at(-1).scene = 'uni';
+  plans[1].aweme = { id: '8' };
+  assert.equal(goal(), null);
 });

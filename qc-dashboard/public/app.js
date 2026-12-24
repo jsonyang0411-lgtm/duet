@@ -1,5 +1,5 @@
 import {
-  budgetProgress, hourLabels, isRunning, liveOptions, modeName, planGoal, reportOptions,
+  budgetProgress, costControlGoal, hourLabels, isRunning, liveOptions, modeName, planGoal, reportOptions,
   reportQuery, sectionNote, selectLive, spendHistory,
 } from './plan-view.mjs';
 
@@ -343,10 +343,10 @@ import {
       !noAssist && labelValue('支付 ROI', fmt(p.payRoi)),
       !noAssist && labelValue('净成交金额', money(p.netGmv ?? om?.settleAmountYuan)),
       !noAssist && labelValue('净 ROI', fmt(p.netRoi)),
-      planGoal(p) != null && labelValue('目标 ROI', p.roi2Goal),
       om && labelValue('综合营销 ROI', fmt(om.roi)),
       om && labelValue('综合营销消耗', money(om.costYuan)),
       om && labelValue('综合营销结算金额', money(om.settleAmountYuan)),
+      labelValue('控成本目标 ROI', fmt(costControlGoal(view, data.plans?.main))),
     ];
     byId('scope-metrics').innerHTML = metrics.filter(Boolean).join('');
     const messages = [warning, view.unavailable && '所选快照不可用，已恢复跟随采集计划'];
@@ -409,23 +409,29 @@ import {
     document.getElementById('kpi-main-share').textContent = main.share == null ? '-' : `${fmt(main.share, 1)}%`;
     document.getElementById('kpi-main-share-sub').textContent = '参考 12-07 (25.5%) 与 12-08 (18.4%)';
 
-    // 前后两个 15 分钟大计划消耗对比（下降红字标注）
-    const paceCard = document.getElementById('kpi-pace-card');
-    const paceVal = document.getElementById('kpi-pace-val');
-    const paceSub = document.getElementById('kpi-pace-sub');
+    byId('kpi-total-card').hidden = !noAssist;
+    byId('kpi-total-val').textContent = money(total.cost);
+    byId('kpi-total-sub').textContent = '预算进度 ' + percent(budgetProgress(meta));
+
+    // 放量和控本都按当前计划比较，缺少两段读数时不把累计值当作本段消耗。
     const p = mainPaceComparison;
-    if (noAssist || stale || p.currentSpend == null) {
-      paceCard.classList.remove('pace-danger');
-      paceVal.textContent = '-';
-      paceSub.textContent = '';
-    } else if (p.isDrop) {
-      paceCard.classList.add('pace-danger');
-      paceVal.innerHTML = `<span class="pace-danger-text">¥${fmt(p.currentSpend)} (${p.pct}%)</span>`;
-      paceSub.innerHTML = `<span class="pace-danger-text">下降预警：上段 ${p.prevWindow} ${money(p.prevSpend)} → 本段 ${p.currentWindow} ¥${fmt(p.currentSpend)}</span>`;
+    const ready = !stale && Number.isFinite(p?.currentSpend) && Number.isFinite(p.prevSpend)
+      && p.currentWindow?.includes('–') && p.prevWindow?.includes('–');
+    const drop = Boolean(ready && p.isDrop);
+    const paceVal = byId('kpi-pace-val');
+    const paceSub = byId('kpi-pace-sub');
+    byId('kpi-pace-card').classList.toggle('pace-danger', drop);
+    paceVal.classList.toggle('pace-danger-text', drop);
+    paceSub.classList.toggle('pace-danger-text', drop);
+    paceVal.classList.toggle('accent-green', Boolean(ready && !drop));
+    if (ready) {
+      const change = p.prevSpend > 0 && Number.isFinite(p.pct)
+        ? ` (${p.pct > 0 ? '+' : ''}${p.pct}%)` : '';
+      paceVal.textContent = money(p.currentSpend) + change;
+      paceSub.textContent = `${drop ? '下降预警 · ' : ''}上段 ${p.prevWindow} ${money(p.prevSpend)} → 本段 ${p.currentWindow} ${money(p.currentSpend)}`;
     } else {
-      paceCard.classList.remove('pace-danger');
-      paceVal.innerHTML = `<span class="accent-green">¥${fmt(p.currentSpend)} (+${p.pct}%)</span>`;
-      paceSub.textContent = `上段 ${p.prevWindow} ${money(p.prevSpend)} → 本段 ${p.currentWindow} ¥${fmt(p.currentSpend)}`;
+      paceVal.textContent = '-';
+      paceSub.textContent = stale ? '' : '等待凑满 30 分钟样本';
     }
 
     byId('hourly-title').textContent = noAssist ? '计划累计消耗' : '大计划整点占比走势';
@@ -438,13 +444,8 @@ import {
       byId('kpi-share-label').textContent = '支付订单';
       byId('kpi-main-share').textContent = fmtInt(total.ord);
       byId('kpi-main-share-sub').textContent = total.ord > 0 ? '支付单成本 ' + money(ratio(total.cost, total.ord)) : '';
-      byId('kpi-pace-label').textContent = '计划消耗';
-      paceVal.textContent = money(total.cost);
-      paceSub.textContent = '预算进度 ' + percent(budgetProgress(meta));
-      paceCard.classList.remove('pace-danger');
     } else {
       byId('kpi-share-label').textContent = '大计划自身消耗占比';
-      byId('kpi-pace-label').textContent = '前后 15 分钟大计划消耗对比';
       renderHourlyChart(hourlyRatio);
     }
 

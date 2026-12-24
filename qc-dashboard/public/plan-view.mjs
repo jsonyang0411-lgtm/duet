@@ -24,6 +24,18 @@ export function planGoal(plan) {
   return bidOf(plan) === 'nobid' ? null : plan.roi2Goal ?? null;
 }
 
+export function costControlGoal(view, plans = []) {
+  const current = view.plan || view.snapshot.meta;
+  if (!view.summary && bidOf(current) === 'custom') return planGoal(current);
+  const aid = current.aweme?.id ?? view.snapshot.meta.awemeId;
+  const candidates = (view.rows || plans).filter(p => bidOf(p) === 'custom' &&
+    (view.summary || (aid && current.scene && p.scene === current.scene &&
+      String(p.aweme?.id) === String(aid))));
+  const active = candidates.filter(isRunning);
+  const matches = active.length ? active : candidates;
+  return matches.length === 1 ? planGoal(matches[0]) : null;
+}
+
 export function budgetProgress(plan) {
   return plan.budgetYuan > 0 && Number.isFinite(plan.cost) ? plan.cost / plan.budgetYuan * 100 : null;
 }
