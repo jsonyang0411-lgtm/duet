@@ -116,6 +116,7 @@ def _load(name: str, path: Path):
     return module
 
 
+product_catalog = _load("webot_assistant_product_catalog", Path(__file__).with_name("product_catalog.py"))
 hat_refresh = _load("webot_assistant_hat_refresh", Path(__file__).with_name("hat_refresh.py"))
 sample_goods = _load("webot_assistant_sample_goods", Path(__file__).with_name("sample_goods.py"))
 sample_pages = _load("webot_assistant_sample_pages", Path(__file__).with_name("sample_pages.py"))
@@ -239,7 +240,7 @@ def load(config: Optional[str] = None) -> dict:
             out["workspace_why"] = f"业务资料目录里没有 kb/：{ws}"
         else:
             out["workspace"] = ws
-            out["catalog"] = platforms.load_catalog(ws) if platforms is not None else None
+            out["catalog"] = product_catalog.load_catalog(ws) if platforms is not None else None
     return out
 
 
@@ -2153,62 +2154,18 @@ def nine(price) -> str:
     return f"（直播价 9 折 {live}）" if live is not None else ""
 
 
-_FULL_PRODUCT_STYLE = re.compile(r"^[A-Z][A-Z0-9_-]*?20(\d{2})(\d{2})(\d{2})0(\d{3})((?:[A-Z]-[A-Z0-9]+)?)$")
-
-
-def product_code_aliases(value) -> set:
-    """Both writings of a dated style/SKU code: DEMO202607270023[A-F] <-> A7260727023[A-F].
-    Normalising BOTH the query and every catalogue code makes full->short and short->full lookups behave alike."""
-    upper = str(value or "").upper()
-    if not upper:
-        return set()
-    found = _FULL_PRODUCT_STYLE.fullmatch(upper)
-    short = "A7" + "".join(found.group(1, 2, 3, 4)) + found.group(5) if found else ""
-    return {upper, short} if short else {upper}
-
-
-def search_products(catalog: dict, query: str, shop: str = "") -> list:
-    """``[(shop, item, matched sku ids, how)]``: by a SKU's code (exact), its style (the code's start, 6 characters or
-    more), the item id, or every word of ``query`` in the title (any case); exact codes first."""
-    text = " ".join(query.split())
-    upper = text.upper()
-    query_codes = product_code_aliases(upper)
-    words = [w.casefold() for w in text.split()]
-    found = []
-    for name in ("dy", "xhs", "tb"):
-        if shop and name != shop:
-            continue
-        part = (catalog.get("platforms") or {}).get(name)
-        for item in (part or {}).get("items") or [] if isinstance(part, dict) else []:
-            if not isinstance(item, dict):
-                continue
-            skus = [s for s in item.get("skus") or [] if isinstance(s, dict)]
-            codes = {str(s.get("id")): product_code_aliases(s.get("code")) for s in skus}
-            exact = [sid for sid, aliases in codes.items() if aliases & query_codes]
-            style = [sid for sid, aliases in codes.items()
-                     if any(len(q) >= 6 and code.startswith(q) for code in aliases for q in query_codes)]
-            title = str(item.get("title") or "").casefold()
-            if exact:
-                found.append((0, name, item, exact, "编码"))
-            elif style:
-                found.append((1, name, item, style, "款号"))
-            elif str(item.get("id")) == text:
-                found.append((1, name, item, list(codes), "商品 ID"))
-            elif words and all(w in title for w in words):
-                found.append((2, name, item, [], "标题"))
-    found.sort(key=lambda f: f[0])
-    return [(name, item, skus, how) for _, name, item, skus, how in found]
+product_code_aliases = product_catalog.product_code_aliases
+search_products = product_catalog.search_products
 
 
 def cmd_products(env: dict, args) -> int:
     catalog = env["catalog"]
     if catalog is None:
-        raise Refused("这台电脑没有商品目录（kb/products.json）：先同步商品目录")
-    found = search_products(catalog, args.query, args.shop or "")
+        raise Refused(product_catalog.MISSING)
     if args.json:
-        show_json({"synced_at": catalog.get("synced_at"), "found": [
-            {"shop": s, "item": i, "matched": m, "by": h} for s, i, m, h in found[:args.limit]]})
+        show_json(product_catalog.result(catalog, args.query, args.shop or "", args.limit))
         return 0
+    found = search_products(catalog, args.query, args.shop or "")
     say(f"商品目录 {when(catalog.get('synced_at')) or '不知道哪天'} 同步的{catalog_age(catalog)}；价格是目录里的售价，"
         "直播价是 9 折取整到元；库存按仓库和渠道分开核实，未知不承诺。")
     if not found:
@@ -6872,7 +6829,7 @@ def parser() -> argparse.ArgumentParser:
     pr = add("products", "查商品目录")
     pr.add_argument("query")
     pr.add_argument("--shop", choices=("dy", "xhs", "tb"), default="")
-    pr.add_argument("--limit", type=int, default=8)
+    pr.add_argument("--limit", type=int, default=product_catalog.DEFAULT_LIMIT)
     pr.add_argument("--json", action="store_true")
     sg = add("shop-goods", "聚水潭实时店铺商品（只读）：全部平台按款式编码 / 商品编码选一款，再看它的 SKU")
     sg.add_argument("query", nargs="?", default="")

@@ -44,3 +44,7 @@ def run(settings, workspace: Path, argv: Sequence[str], timeout: float = TIMEOUT
     except OSError as e:
         raise ToolError(f"这条命令起不来（{type(e).__name__}）。")
     return done.returncode, _text(done.stdout), _text(done.stderr)
+
+
+# Alternative transports and offline replays replace run. Never bypass them.
+ORIGINAL_RUN = run

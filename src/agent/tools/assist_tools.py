@@ -1,4 +1,4 @@
-"""READ tools over tools/assistant/assist.py: one tool for each look-up command, each a subprocess (``agent.assist.run``).
+"""READ tools over tools/assistant/assist.py: one tool per look-up, normally a subprocess (``agent.assist.run``).
 
 Every tool turns its arguments into argv itself: each value is its own argv item (no shell), a value that starts with
 ``-`` is refused, every path must resolve inside the work folder, every number keeps the range assist.py's argparse
@@ -33,6 +33,8 @@ import re
 import time
 from pathlib import Path
 from typing import List, Optional
+
+from tools.assistant import product_catalog
 
 from .. import assist, readcache, sheetseen, revision
 from ..base import LOCAL, READ, Ctx, Registry, Tool, ToolError, ToolResult
@@ -473,8 +475,13 @@ class Spec:
 
     def tool(self) -> Tool:
         def run(ctx: Ctx, args: dict) -> ToolResult:
-            if self.name == "products" and "queries" in args:
-                return _products_batch(ctx, self, args)
+            if self.name == "products":
+                if "queries" in args:
+                    return _products_batch(ctx, self, args)
+                argv = self.build(ctx, args)
+                if _inprocess(ctx):
+                    return _catalog_result(_catalog(ctx), argv)
+                return run_command(ctx, argv, self, args)
             if self.name in SEEN_TOOLS:
                 return seen_run(ctx, self, args)
             return run_command(ctx, self.build(ctx, args), self, args)
@@ -571,15 +578,35 @@ def _card(ctx, a):
     return ["card", *([name] if name else []), *ident, *(["--full"] if a.get("full") else []), "--json"]
 
 
-_FULL_PRODUCT_STYLE = re.compile(r"^[A-Z][A-Z0-9_-]*?20(\d{2})(\d{2})(\d{2})0(\d{3})((?:[A-Z]-[A-Z0-9]+)?)$")
+_product_query = product_catalog.short_code
 
 
-def _product_query(value: str) -> str:
-    """A full dated style and its short ERP style share one lookup: DEMO202607270023 -> A7260727023.
-    Other queries (titles and existing short codes) pass through unchanged; assist.py also normalises catalogue-side codes."""
-    upper = value.upper()
-    found = _FULL_PRODUCT_STYLE.fullmatch(upper)
-    return "A7" + "".join(found.group(1, 2, 3, 4)) + found.group(5) if found else value
+def _inprocess(ctx):
+    return assist.run is assist.ORIGINAL_RUN and getattr(ctx.settings, "inprocess_catalog", True)
+
+
+def _catalog(ctx):
+    configured = str(ctx.settings.config.get("prm_workspace") or "").strip()
+    if not configured:
+        return None
+    path = Path(configured).expanduser()
+    # The old CLI starts in the agent work folder, not the watcher's cwd.
+    return product_catalog.load_catalog(Path(ctx.workspace) / path)
+
+
+def _catalog_result(catalog, argv):
+    from ..dossier import prm
+    if catalog is None:
+        return ToolResult(product_catalog.MISSING, error=True)
+    shop = argv[argv.index("--shop") + 1] if "--shop" in argv else ""
+    limit = int(argv[argv.index("--limit") + 1]) if "--limit" in argv else product_catalog.DEFAULT_LIMIT
+    data = product_catalog.result(catalog, argv[1], shop, limit)
+    data = product_catalog.masked(data, prm("pii").mask_numbers)
+    # Preserve the CLI transport's character ceiling for unusually large SKU lists.
+    out = json.dumps(data, ensure_ascii=False, indent=1)
+    if len(out) > assist.OUTPUT_MAX:
+        return ToolResult(fit_text(out[:assist.OUTPUT_MAX].strip()))
+    return ToolResult(fit_json(data))
 
 
 def _products(ctx, a):
@@ -596,9 +623,11 @@ def _products_batch(ctx, spec: "Spec", a: dict) -> ToolResult:
     if not isinstance(queries, list) or not 1 <= len(queries) <= 10:
         raise ToolError("queries 要写成 1 到 10 个编码 / 关键词的列表。")
     calls = [(raw, _products(ctx, {**a, "query": raw})) for raw in queries]  # every item is valid before the first subprocess
+    local = _inprocess(ctx)
+    catalog = _catalog(ctx) if local else None
     rows = []
     for raw, argv in calls:
-        one = run_command(ctx, argv, spec, {**a, "query": raw})
+        one = _catalog_result(catalog, argv) if local else run_command(ctx, argv, spec, {**a, "query": raw})
         row = {"query": raw}
         try:
             data = json.loads(one.text)

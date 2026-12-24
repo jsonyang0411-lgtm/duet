@@ -38,6 +38,7 @@
                                   # apart than this (0 = always ``platform_alert_hours``); never inside the quiet hours: told
                                   # once when they end if it is still down
       "platform_probe_minutes": 10,    # how often a platform that is down is asked again (read only; 0 = only by what the looks see)
+      "inprocess_catalog": true,      # false = use assist.py products in a subprocess
       "read_cache_sec": 45,            # orders / her_orders / returns / products: the same question within these seconds is
                                   # answered from memory (readcache.py; cleared whenever something is carried out; 0 = off)
       "sheet_fast_sec": 60,            # compare_sheet: how long the hat index gets for every 6 rows before a plain local sheet
@@ -189,6 +190,7 @@ DEFAULTS = {**chat_vision.DEFAULTS, "catalog_fresh_hours": 24, "auto_name_group"
             # 2026-12-16 (a typed field too)
             "platform_alert_max_hours": 12.0,
             # P8.5 (typed fields as well; tools/assistant/assist.py reads the three sheet_* ones out of config.json itself)
+            "inprocess_catalog": True,
             "read_cache_sec": 45.0, "sheet_fast_sec": 60.0, "sheet_fetch_workers": 4, "sheet_fetch_timeout_sec": 6.0,
             # P8.6 (typed fields too): no number, no address and no creator's name is ever a default here
             "own_public_phones": [], "return_address": "", "rate_requeue_sec": [60.0, 120.0], "rate_requeue_max": 10,
@@ -308,6 +310,7 @@ class Settings:
     platform_alert_hours: float = 2.0                  # health.PlatformHealth: one alert per platform in this window
     platform_alert_max_hours: float = 12.0             # … that doubles while the outage lasts, up to this (0 = no doubling)
     platform_probe_minutes: int = 10                   # … and how often a platform that is down is asked again (0 = never)
+    inprocess_catalog: bool = True
     read_cache_sec: float = 45.0                       # assist_tools.run_cached: the page-walking reads' short memory (0 = off)
     sheet_fast_sec: float = 60.0                       # assist.py sheet: the hat index's time for every 6 rows (0 = no local sheet)
     sheet_fetch_workers: int = 4                       # … the local sheet's downloads at a time
@@ -980,7 +983,7 @@ def load(config_file: Optional[Path] = None) -> Settings:
     if style is not None and style not in CARD_STYLES:
         raise SettingsError(f"config.json 的 agent.card_style 只能是 {' / '.join(CARD_STYLES)}（compact：卡上不重复；verbose：照旧全列；clean：微信极简）")
     switches = {}
-    for key in ("ships_fast_path", "suppress_stale_on_again", "hat_auto_refresh"):
+    for key in ("inprocess_catalog", "ships_fast_path", "suppress_stale_on_again", "hat_auto_refresh"):
         value = section.get(key)
         if value is not None and not isinstance(value, bool):
             raise SettingsError(f"config.json 的 agent.{key} 要是 true 或 false")
