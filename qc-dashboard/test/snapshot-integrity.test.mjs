@@ -5,8 +5,8 @@ import { canArchive } from '../snapshot-integrity.mjs';
 test('只要一个计划读取异常，当日归档就保留上一轮；无需查询的分区不影响归档', () => {
   const sections = { heat: { status: 'ok' }, search: { status: 'empty' }, videos: { status: 'ok' },
     boost: { status: 'empty' }, heating: { status: 'empty' } };
-  const meta = { complete: true, planId: '1', sections };
-  const other = { complete: true, sections: { ...sections, heat: { status: 'unsupported' }, search: { status: 'skipped' } } };
+  const meta = { complete: true, day: '2026-12-01', planId: '1', sections };
+  const other = { ...meta, planId: '2', sections: { ...sections, heat: { status: 'unsupported' }, search: { status: 'skipped' } } };
   const snapshot = { meta, planSnapshots: { 1: { meta }, 2: { meta: other } } };
   assert.ok(canArchive(snapshot));
   assert.equal(canArchive({ ...snapshot, planSnapshots: {} }), false);

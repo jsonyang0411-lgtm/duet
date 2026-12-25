@@ -265,12 +265,11 @@ def _render_overview(c: _Canvas, snapshot: dict, plan: dict, y: int) -> int:
     return y
 
 
-def _render_table1(c: _Canvas, snapshot: dict, plan: dict, tasks: list, y: int) -> int:
+def _render_table1(c: _Canvas, snapshot: dict, plan: dict, groups: dict, y: int) -> int:
     inner = WIDTH - 2 * PAD
     deltas = snapshot.get("deltas") if isinstance(snapshot.get("deltas"), dict) else {}
     group_deltas = deltas.get("group_cost_deltas") if isinstance(deltas.get("group_cost_deltas"), dict) else {}
     basic = plan.get("basic") if isinstance(plan.get("basic"), dict) else {}
-    groups = _groups(snapshot, tasks)
     boost = snapshot.get("boost_summary") if isinstance(snapshot.get("boost_summary"), dict) else {}
     y = c.section_title(y, "表 1 · 口径拆解", f"较上轮 {str(deltas.get('prev_snapshot_at') or '—')[11:16]}")
     cols = [("口径", 0, 220, "la"), ("消耗（增量）", 230, 330, "la"), ("成交", 570, 150, "la"), ("净 ROI", 740, 200, "ra")]
@@ -322,7 +321,7 @@ def _render_table2(c: _Canvas, snapshot: dict, y: int) -> int:
         return y + 112
     cols = [("素材", 0, 250, "la"), ("消耗", 260, 120, "la"), ("展现", 388, 110, "la"),
             ("CPM", 506, 90, "la"), ("CTR", 604, 80, "la"), ("成交", 692, 80, "la"), ("净ROI", 780, 160, "ra")]
-    height = 56 + len(shown) * 52 + 16
+    height = 56 + len(shown) * 52 + (48 if len(videos) > len(shown) else 0) + 16
     c.box(y, height)
     ty = _table_header(c, y + 8, cols)
     for i, video in enumerate(shown):
@@ -338,12 +337,31 @@ def _render_table2(c: _Canvas, snapshot: dict, y: int) -> int:
             c.text((x, ty + 26), value, 25, INK, width=width, anchor="lm" if align == "la" else "rm")
         ty += 52
     if len(videos) > len(shown):
-        c.text((PAD + 24, ty + 22), f"另有 {len(videos) - len(shown)} 条低消耗素材未展开", 24, MUTED)
+        c.text((PAD + 24, ty + 24), f"另有 {len(videos) - len(shown)} 条低消耗素材未展开", 24, MUTED, anchor="lm")
     return y + height + 28
 
 
-def _render_table3(c: _Canvas, snapshot: dict, tasks: list, alerts: list, y: int) -> int:
-    groups = _groups(snapshot, tasks)
+def _group_blocks(groups: dict):
+    """画布与各组共用实际展示行数，未展开提示和小计各自占一行。"""
+    for group_name in HEAT_GROUPS:
+        group = groups.get(group_name) or {}
+        if group_name == "搜索" and group.get("running") is None:
+            continue
+        if group_name == "放量·素材未知" and not (group.get("count") or group.get("running")):
+            continue
+        running = [t for t in (group.get("running") or []) if isinstance(t, dict)]
+        inactive = group.get("inactive_summary") if isinstance(group.get("inactive_summary"), dict) else None
+        shown = running[:MAX_GROUP_ROWS]
+        hidden = len(running) - len(shown)
+        height = 52 + 48 + max(1, len(shown)) * 68 + 16
+        if hidden:
+            height += 48
+        if inactive is not None:
+            height += 48
+        yield group_name, shown, hidden, inactive, height
+
+
+def _render_table3(c: _Canvas, blocks: list, tasks: list, alerts: list, y: int) -> int:
     y = c.section_title(y, "表 3 · 分组追投明细", heat_title(tasks))
     if alerts:
         # 预警置顶：金额与「0单」紧跟编号放在最前，绝不截断头部
@@ -362,20 +380,10 @@ def _render_table3(c: _Canvas, snapshot: dict, tasks: list, alerts: list, y: int
             ay += 52
         y += 48 + len(alerts) * 52 + 16 + 20
 
-    for group_name in HEAT_GROUPS:
-        group = groups.get(group_name) or {}
-        if group_name == "搜索" and group.get("running") is None:
-            continue
-        if group_name == "放量·素材未知" and not (group.get("count") or group.get("running")):
-            continue
-        running = [t for t in (group.get("running") or []) if isinstance(t, dict)]
-        inactive = group.get("inactive_summary") if isinstance(group.get("inactive_summary"), dict) else None
-        shown = running[:MAX_GROUP_ROWS]
-        summary_height = 48 if inactive is not None else 0
-        height = 104 + max(1, len(shown)) * 68 + (4 if len(running) > len(shown) else 0) + summary_height + 16
+    for group_name, shown, hidden, inactive, height in blocks:
         c.box(y, height)
         c.draw.rounded_rectangle((PAD, y, WIDTH - PAD, y + 52), radius=20, fill=SUBHEAD)
-        c.text((PAD + 24, y + 26), f"▍{group_name}（在跑 {len(running)}）", 28, INK, "bold", anchor="lm")
+        c.text((PAD + 24, y + 26), f"▍{group_name}（在跑 {len(shown) + hidden}）", 28, INK, "bold", anchor="lm")
         cols = [("编号 · 任务", 0, 280, "la"), ("消耗", 290, 120, "la"), ("剩余/预算", 430, 180, "la"),
                 ("成交", 625, 80, "la"), ("净ROI", 715, 90, "la"), ("到期/状态", 808, 140, "ra")]
         ty = _table_header(c, y + 52, cols)
@@ -408,8 +416,9 @@ def _render_table3(c: _Canvas, snapshot: dict, tasks: list, alerts: list, y: int
                 end_text = end_text[5:16]
             c.text((PAD + 24 + 808 + 140, ty + 34), end_text, 23, MUTED, width=140, anchor="rm")
             ty += 68
-        if len(running) > len(shown):
-            c.text((PAD + 24, ty + 26), f"另有 {len(running) - len(shown)} 条在跑任务未展开", 24, MUTED)
+        if hidden:
+            c.text((PAD + 24, ty + 24), f"另有 {hidden} 条在跑任务未展开", 24, MUTED, anchor="lm")
+            ty += 48
         if inactive is not None:
             c.draw.line((PAD + 24, ty, WIDTH - PAD - 24, ty), fill=LINE, width=2)
             c.text((PAD + 24, ty + 24),
@@ -425,7 +434,10 @@ def render(snapshot: dict, out_path) -> str:
     plan = snapshot.get("plan") if isinstance(snapshot.get("plan"), dict) else {}
     tasks = [t for t in snapshot.get("heat_tasks") or [] if isinstance(t, dict)]
     alerts = [a for a in snapshot.get("alerts") or [] if isinstance(a, dict)]
-    height = 320 + 620 + 700 + 1400 + 600 + len(tasks) * 80 + len(alerts) * 60   # 画完再按实际高度裁
+    groups = _groups(snapshot, tasks)
+    blocks = list(_group_blocks(groups))
+    # 固定区域按八宫格、九行拆解和完整页脚预留。分组可独立于 heat_tasks，不能用后者估高。
+    height = 2400 + (MAX_VIDEO_ROWS + len(alerts)) * 52 + sum(h + 20 for _, _, _, _, h in blocks)
     c = _Canvas(height)
     inner = WIDTH - 2 * PAD
 
@@ -446,9 +458,9 @@ def render(snapshot: dict, out_path) -> str:
            width=inner - pill_width - 24)
 
     y = _render_overview(c, snapshot, plan, 244)
-    y = _render_table1(c, snapshot, plan, tasks, y + 16) + 12
+    y = _render_table1(c, snapshot, plan, groups, y + 16) + 12
     y = _render_table2(c, snapshot, y + 12) + 12
-    y = _render_table3(c, snapshot, tasks, alerts, y + 12) + 12
+    y = _render_table3(c, blocks, tasks, alerts, y + 12) + 12
 
     # 其他投放（只数没结束的）、读不全的地方
     others = []

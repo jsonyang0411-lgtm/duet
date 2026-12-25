@@ -1093,8 +1093,24 @@ def _local_snapshot(raw, plan_id, account, mtime, max_age, now):
             or not -DASHBOARD_CLOCK_SKEW_SEC <= now - at <= max_age):
         return None
     sections = view["sections"]
-    # 部分场景没有分时数据，只有明确读取失败才阻止其成为完整基线。
-    if any((part.get("hourly") or {}).get("status") == "error" for part in (sections, inputs)):
+    # 分时在部分场景下不可用，允许省略或明确标为不支持。未知分区无法核对完整性。
+    known = {"heat", "boost", "search", "videos", "heating", "hourly"}
+    top = raw["meta"].get("sections", {})
+    for table in (sections, top):
+        if not isinstance(table, dict) or table.keys() - known:
+            return None
+    if "sections" in inputs and inputs["sections"] != sections:
+        return None
+    # 顶层可能展示另一条主计划，只有同一计划的分时状态才能交叉核对。
+    hourly_states = set()
+    for parent in (sections, inputs, top if raw["meta"].get("planId") == pid else {}):
+        if "hourly" in parent:
+            hourly = parent["hourly"]
+            if (not isinstance(hourly, dict) or _snapshot_incomplete(hourly)
+                    or hourly.get("status") not in ("ok", "empty", "unsupported", "skipped")):
+                return None
+            hourly_states.add(hourly["status"])
+    if len(hourly_states) > 1:
         return None
     nobid = plan["scene"] == "overall" and plan["bid"] == "nobid"
     rows = {}
@@ -1106,7 +1122,7 @@ def _local_snapshot(raw, plan_id, account, mtime, max_age, now):
         name = "heat" if key == "tasks" else key
         section = sections[name]
         if (part.get("status", section["status"]) != section["status"]
-                or ("sections" in inputs and inputs["sections"][name] != section)):
+                or _snapshot_incomplete(part) or _snapshot_incomplete(section)):
             return None
         if nobid and key in ("tasks", "boost", "search"):
             if section["status"] != "unsupported" or part["rows"] != []:
@@ -1118,8 +1134,7 @@ def _local_snapshot(raw, plan_id, account, mtime, max_age, now):
                 or _parse_iso_ts(section["readAt"]) != ts or not isinstance(part["rows"], list)
                 or type(part["returned"]) is not int or part["returned"] != len(part["rows"])
                 or (part.get("total") is not None and type(part["total"]) is not int)
-                or (key != "heating" and part["planId"] != pid)
-                or _snapshot_incomplete(part) or _snapshot_incomplete(section)):
+                or (key != "heating" and part["planId"] != pid)):
             return None
         if key == "videos":
             if (part["all_status"] is not True or part["window"]["startDate"] != day
@@ -1379,6 +1394,7 @@ class Engine:
         self.ledger_path = self.workspace / "qc_ledger.jsonl"
         self.lock_path = self.workspace / ".locks" / "qc_write.lock"
         self.cache_path = self.workspace / "cache" / "snapshot.json"
+        self.dashboard_cache_path = self.cache_path.with_name("dashboard_snapshot.json")
         self.pause_path = self.workspace / ".locks" / "write_pause.json"
         for folder in (self.plans_dir, self.sessions_dir, self.lock_path.parent, self.cache_path.parent,
                        self.workspace / "logs", self.workspace / "reports"):
@@ -1728,12 +1744,18 @@ class Engine:
     def _index_path(self) -> Path:
         return self.sessions_dir / f"{self.day()}-index.json"
 
-    def _read_cache(self) -> Optional[dict]:
-        """持锁读 ``cache/snapshot.json``（原子替换保证不会读到半份 JSON）。"""
+    def _read_cache(self, *, dashboard=False) -> Optional[dict]:
+        """看板样本仅供增量使用，旧版写进直查文件的看板数据也不能当直查基线。"""
+        path = self.dashboard_cache_path if dashboard else self.cache_path
         with self._lock:
             try:
-                cached = json.loads(self.cache_path.read_text(encoding="utf-8"))
-                return cached if isinstance(cached, dict) else None
+                cached = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(cached, dict) or not isinstance(cached.get("data"), dict):
+                    return None
+                data = cached["data"]
+                if data.get("from_cache") is not dashboard or (data.get("cache_source") == "dashboard") != dashboard:
+                    return None
+                return cached
             except (OSError, ValueError):
                 return None
 
@@ -2828,8 +2850,8 @@ class Engine:
             if "--videos" in args:
                 params["videos"] = args["--videos"].split(",")
             with span("prepare", action="heat_start", related=pid, write_started=False) as step:
-                prepared = self._build_draft("heat_start", params, step, replaces=pid)
-                command, argv = prepared[1]["calls"][0]
+                main, draft, maturity, delta, checks = self._build_draft("heat_start", params, step, replaces=pid)
+                command, argv = draft["calls"][0]
                 preview = self.qc(command, argv)
                 # 网络预览不占用写锁。持锁后确认复核结论和关联单均未变化，再落盘。
                 with self._write_lock(pid):
@@ -2839,10 +2861,17 @@ class Engine:
                     if latest != prior:
                         raise usage(f"{pid} 关联审批已变化，请查待确认列表", "risk")
                     # 预览期间其他审批组也可能出现同档在途单，旧单本身未必会变。
-                    self._check_duplicate({"action": "heat_start", "calls": prepared[1]["calls"],
+                    self._check_duplicate({"action": "heat_start", "calls": draft["calls"],
                                            "live_plan_id": plan["live_plan_id"], "replaces": pid})
-                    new = self._finish_prepare("heat_start", "", "fast", step, pid, *prepared,
-                                               preview=preview, requires_stop=plan.get("requires_stop"))
+                    # 预览期间其他组可能已占用本场额度，以锁内读数更新审批卡。
+                    budget = self.check_session(delta)
+                    if not budget["passed"]:
+                        raise EngineError(EXIT_LIMIT_REJECTED, "被硬风控拦截：" + budget["detail"],
+                                          violations=[budget["rule"]], checks=[budget])
+                    checks = [budget if c["rule"] == budget["rule"] else c for c in checks]
+                    new = self._finish_prepare("heat_start", "", "fast", step, pid,
+                                               main, draft, maturity, delta, checks, preview=preview,
+                                               requires_stop=plan.get("requires_stop"))
                     store.register(new, group_id=group)
                     return store.get(new["plan_id"])
 
@@ -3340,20 +3369,30 @@ class Engine:
             if (not matches(dash["plan"]) or sampled.date() != now.date()
                     or self._business_day(sampled) != self._business_day(now)):
                 dash = None
-        try:
-            # 看板样本只保留作增量基线。即使直查缓存刚过期，也不能让旧看板把读数倒退。
-            if (cached is not None and cached.get("account") == self.account_digest()
-                    and cached.get("business_day") == self._business_day(now) and cached.get("date") == now.date().isoformat()
-                    and not cached["data"].get("problems") and cached["data"].get("complete") is True
-                    and matches(cached["data"]["plan"], cached.get("scene"))):
-                age = ts - cached["at"]
-                if (dash and cached["data"]["plan"]["id"] == dash["plan"]["id"]
-                        and cached["at"] > dash["sampled_at"]):
-                    dash = None
-                if not dash and not cached["data"].get("from_cache") and 0 <= age <= ttl:
-                    return "engine", cached["data"]
-        except (KeyError, TypeError, AttributeError):
-            pass
+
+        def usable(sample):
+            try:
+                return (sample is not None and sample.get("account") == self.account_digest()
+                        and sample.get("business_day") == self._business_day(now)
+                        and sample.get("date") == now.date().isoformat() and type(sample["at"]) in (float, int)
+                        and not sample["data"].get("problems") and sample["data"].get("complete") is True
+                        and matches(sample["data"]["plan"], sample.get("scene")))
+            except (KeyError, TypeError, AttributeError):
+                return False
+
+        # 看板文件可能被旧快照替换。按同一计划比较两个来源，不能回退到更早的读数。
+        if dash:
+            prior = self._read_cache(dashboard=True)
+            if (usable(prior) and prior["data"]["plan"]["id"] == dash["plan"]["id"]
+                    and prior["at"] > dash["sampled_at"]):
+                dash = None
+                if not usable(cached) or cached["at"] < prior["at"]:
+                    cached = None
+        if usable(cached):
+            if dash and cached["data"]["plan"]["id"] == dash["plan"]["id"] and cached["at"] > dash["sampled_at"]:
+                dash = None
+            if not dash and 0 <= ts - cached["at"] <= ttl:
+                return "engine", cached["data"]
         if dash:
             self._observe("dashboard", dash, [])
             return "dashboard", dash
@@ -3483,9 +3522,9 @@ class Engine:
         return self._assemble_snapshot(main, extra.pop("heat", []), extra, problems, from_cache=False,
                                        cache_source=None, sampled_at=sampled_at)
 
-    def _previous_snapshot(self, plan_id: str, main=None, sampled_at=None) -> Optional[dict]:
+    def _previous_snapshot(self, plan_id: str, main=None, sampled_at=None, *, dashboard=False) -> Optional[dict]:
         """持久化快照里的上一份同计划、同场次数据（用于算较上轮增量）。"""
-        cached = self._read_cache()
+        cached = self._read_cache(dashboard=dashboard)
         try:
             prev = cached["data"] if cached is not None else None
             if (not isinstance(prev, dict) or prev.get("complete") is not True or prev.get("problems")
@@ -3516,6 +3555,11 @@ class Engine:
             self.short_numbers([r["id"] for r in heat if not r["ended"]])
             numbers = self._index()["map"]
             prev = self._previous_snapshot(plan_id, main, sampled_at)
+            if from_cache:
+                # 普通看板沿用上一个可比较的样本；实时查询只能与直查比较。
+                prior = self._previous_snapshot(plan_id, main, sampled_at, dashboard=True)
+                if prior and (not prev or prior["snapshot_at"] > prev["snapshot_at"]):
+                    prev = prior
         if main.get("orders") is None or main.get("cost") is None:
             problems.append("大计划成交或消耗未知")
         if any(t.get("orders") is None or t.get("cost") is None for t in heat):
@@ -3598,12 +3642,19 @@ class Engine:
                 missing = [LIST_TITLES.get(p.split("：", 1)[0], p) for p in problems]
                 data["summary_text"] += "｜数据不全（" + "、".join(missing) + "）"
             else:
-                cached = self._read_cache()
+                path = self.dashboard_cache_path if from_cache else self.cache_path
+                cached = self._read_cache(dashboard=from_cache)
                 if (not cached or cached.get("account") != self.account_digest()
                         or not isinstance(cached.get("at"), (int, float)) or cached["at"] <= now.timestamp()):
-                    _write_json_atomic(self.cache_path, {"at": now.timestamp(), "scene": main.get("scene"),
-                                      "account": self.account_digest(), "business_day": self._business_day(now),
-                                      "date": now.date().isoformat(), "data": data})
+                    # 看板只用于算增量，不再存一份素材和任务明细。
+                    baseline = data
+                    if from_cache:
+                        baseline = {k: data[k] for k in ("from_cache", "cache_source", "complete", "snapshot_at",
+                                                         "scope", "plan", "boost_summary")}
+                        baseline["heat_groups"] = {name: {"cost": group["cost"]} for name, group in heat_groups.items()}
+                    _write_json_atomic(path, {"at": now.timestamp(), "scene": main.get("scene"),
+                                             "account": self.account_digest(), "business_day": self._business_day(now),
+                                             "date": now.date().isoformat(), "data": baseline})
         return data
 
     @staticmethod

@@ -136,10 +136,15 @@ class HealthWatch:
         target = self.settings.health_notify_target
         found = self.probe()
         for source, reason in found.items():
-            entry = self.state["sources"].setdefault(source, {"down": False, "reason": "", "since": 0.0, "last_notice": 0.0})
+            entry = self.state["sources"].get(source)
+            if not isinstance(entry, dict):
+                entry = self.state["sources"][source] = {}
             was_down = bool(entry.get("down"))
+            last = entry.get("last_notice")
+            if not was_down or type(last) not in (int, float) or not 0 <= last <= ts:
+                last = entry["last_notice"] = 0.0
             if reason is None:
-                if was_down and entry["last_notice"]:
+                if last:
                     if self.send(target, f"✅ {LABELS[source]}已恢复（{entry.get('reason') or '异常'}）。") is False:
                         continue
                 self.state["sources"][source] = {"down": False, "reason": "", "since": 0.0, "last_notice": 0.0}
@@ -148,9 +153,9 @@ class HealthWatch:
                 entry.update(down=True, reason=reason, since=ts, last_notice=0.0)
             elif reason != entry.get("reason"):
                 entry["reason"] = reason
-            due = entry["last_notice"] == 0.0 or ts - float(entry["last_notice"]) >= REMIND_EVERY_SEC
+            due = not last or ts - last >= REMIND_EVERY_SEC
             if due and not quiet:
-                head = f"⚠️ {LABELS[source]}异常" if entry["last_notice"] == 0.0 else f"⚠️ {LABELS[source]}还没恢复"
+                head = f"⚠️ {LABELS[source]}异常" if not last else f"⚠️ {LABELS[source]}还没恢复"
                 if self.send(target, f"{head}：{entry['reason']}") is not False:
                     entry["last_notice"] = ts
         self._save()

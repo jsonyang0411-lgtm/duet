@@ -1,6 +1,7 @@
 """离线回放。运行 python -m tools.live_ops.replay 收盘数据目录 [--at 北京时间]。"""
 import argparse
 import json
+import re
 from pathlib import Path
 
 from src.live_ops.recap import analyze
@@ -19,6 +20,7 @@ def replay_session(root, key, cutoff=None, review=False, manual=()):
         raise ValueError("没有这场复盘")
     session = {k: latest[k] for k in ("key", "account", "plan_id", "room", "anchor", "scene", "first", "day", "end", "advertiser_key")
                if k in latest}
+    session.setdefault("end", latest["closed"])
     directory = session_dir(root, session)
     limit = stamp(cutoff or latest["closed"])
     frames = list(read_samples(directory, limit))
@@ -32,12 +34,17 @@ def replay_session(root, key, cutoff=None, review=False, manual=()):
         for line in ledger.read_text(encoding="utf-8").splitlines():
             if line.strip():
                 row = json.loads(line)
-                if row.get("plan_id") in original:
+                # 老归档可沿用已核过的编号。补入的卡必须能证明账号，再由 fold_actions 校验计划、场景与时间。
+                q = row.get("plan_id")
+                if q in original or (isinstance(q, str) and re.fullmatch(r"Q[0-9]+", q)
+                                     and row.get("account_digest") and row["account_digest"] == session["account"]):
                     rows.append(row)
     cards = {q: {"group_id": a["group"]} for q, a in original.items()}
     actions = fold_actions(rows, session, limit, {}, cards, frames=frames)
     for a in actions:
-        old = original[a["q"]]
+        old = original.get(a["q"])
+        if old is None:
+            continue
         for k in ("params", "stop", "old_ids", "replaces"):
             a[k] = old[k]
         if a["known"] >= old["known"] and a["state"] == old["state"]:
@@ -55,9 +62,11 @@ def replay_session(root, key, cutoff=None, review=False, manual=()):
     if manual and not review:
         raise ValueError("确认操作人需另存复核版")
     if review:
-        if limit <= latest["closed"] or set(original) != {a["q"] for a in actions}:
+        present = {a["q"] for a in actions}
+        if limit <= latest["closed"] or not original.keys() <= present:
             raise ValueError("复核需要更晚的截止时刻和完整的原始账本")
-        if not manual and not any(f["seen_at"] > latest["closed"] for f in frames) and not any(
+        added = present - original.keys()
+        if not manual and not added and not any(f["seen_at"] > latest["closed"] for f in frames) and not any(
                 a["known"] > latest["closed"] for a in combined):
             raise ValueError("没有新增采样或补核结果，保留当前版本")
         update = archive(root, session, frames, limit, actions=actions, advice=advice, manual=manual,

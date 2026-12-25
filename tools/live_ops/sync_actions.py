@@ -14,23 +14,59 @@ from src.live_ops import recap_journal as journal
 from src.live_ops.recap_archive import _publish
 
 REMOTE = r'cd /d C:\webot && .venv\Scripts\python.exe -B -X utf8 -m tools.live_ops.sync_actions --receive'
+BATCH_SIZE = 64
 INVALID = (ValueError, TypeError, AttributeError, KeyError, OverflowError, OSError)
 
 
 def receive(data):
-    """上次回执丢失时允许重送，不能改写同编号记录或首次可见时间。"""
-    for raw in data.splitlines():
-        row = json.loads(raw)
-        path = journal.journal_dir() / journal.check_event(row)
-        record = dict(row, received=time.time_ns() // 1000000)
+    """只确认成功落盘或内容完全一致的记录，不改写原件和首次可见时间。"""
+    lines = data.splitlines()
+    accepted = []
+    for raw in lines:
         try:
-            _publish(path, json.dumps(record, ensure_ascii=False).encode(), exclusive=True)
-        except FileExistsError:
-            original = json.loads(path.read_text(encoding="utf-8"))
-            original.pop("received", None)
-            if original != row:
-                raise ValueError("相同编号的记录内容不同")
-    return hashlib.sha256(data).hexdigest()
+            row = json.loads(raw)
+            path = journal.journal_dir() / journal.check_event(row)
+            record = dict(row, received=time.time_ns() // 1000000)
+            try:
+                _publish(path, json.dumps(record, ensure_ascii=False).encode(), exclusive=True)
+            except FileExistsError:
+                original = json.loads(path.read_text(encoding="utf-8"))
+                original.pop("received", None)
+                if original != row:
+                    raise ValueError("相同编号的记录内容不同")
+        except INVALID:
+            if len(lines) == 1:
+                raise
+            continue
+        accepted.append(hashlib.sha256(raw).hexdigest())
+    digest = hashlib.sha256(data).hexdigest()
+    if len(accepted) == len(lines):
+        return digest
+    return json.dumps({"batch": digest, "accepted": accepted})
+
+
+def _send_batch(target, batch, ack):
+    data = b"\n".join(batch.values()) + b"\n"
+    result = subprocess.run(["ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+                             "-oForwardAgent=no", "-oClearAllForwardings=yes", "-oConnectTimeout=6",
+                             target, REMOTE], input=data, capture_output=True, check=True, timeout=25)
+    reply = result.stdout.strip()
+    digest = hashlib.sha256(data).hexdigest()
+    confirmed = list(batch)
+    if reply != digest.encode():
+        # 部分回执同时绑定整批与每行原文，不能采信对端传来的文件名。
+        receipt = json.loads(reply)
+        accepted = receipt.get("accepted") if isinstance(receipt, dict) else None
+        by_digest = {hashlib.sha256(raw).hexdigest(): name for name, raw in batch.items()}
+        if (not isinstance(accepted, list) or receipt.get("batch") != digest
+                or not all(isinstance(item, str) and item in by_digest for item in accepted)
+                or len(set(accepted)) != len(accepted)):
+            raise ValueError("未收到匹配的同步回执")
+        confirmed = [by_digest[item] for item in accepted]
+    if confirmed:
+        with os.fdopen(os.open(ack, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600), "a", encoding="ascii") as out:
+            out.writelines(name + "\n" for name in confirmed)
+    return len(confirmed)
 
 
 def send(target):
@@ -39,8 +75,8 @@ def send(target):
     root = journal.journal_dir()
     ack = root / ("sent-" + hashlib.sha256(target.encode()).hexdigest()[:16] + ".txt")
     sent = set(ack.read_text(encoding="ascii").splitlines()) if ack.exists() else set()
-    pending, invalid = {}, 0
-    for path in root.glob("20??-??-??/*.json"):
+    pending, invalid, total, confirmed = {}, 0, 0, 0
+    for path in sorted(root.glob("20??-??-??/*.json")):
         if path.name in sent:
             continue
         try:
@@ -49,21 +85,21 @@ def send(target):
                 continue
             if root / journal.check_event(row) != path:
                 raise ValueError("凭据路径异常")
-            pending[path.name] = json.dumps(row, ensure_ascii=False, separators=(",", ":"))
+            pending[path.name] = json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode()
         except INVALID:
             invalid += 1
+            continue
+        total += 1
+        if len(pending) >= BATCH_SIZE:
+            confirmed += _send_batch(target, pending, ack)
+            pending.clear()
     if pending:
-        data = ("\n".join(pending.values()) + "\n").encode()
-        result = subprocess.run(["ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
-                                 "-oForwardAgent=no", "-oClearAllForwardings=yes", "-oConnectTimeout=6",
-                                 target, REMOTE], input=data, capture_output=True, check=True, timeout=25)
-        if result.stdout.strip() != hashlib.sha256(data).hexdigest().encode():
-            raise ValueError("未收到匹配的同步回执")
-        with os.fdopen(os.open(ack, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600), "a", encoding="ascii") as out:
-            out.writelines(name + "\n" for name in pending)
+        confirmed += _send_batch(target, pending, ack)
+    if confirmed != total:
+        raise ValueError(f"{total - confirmed} 条同步记录未确认")
     if invalid:
         raise ValueError(f"跳过 {invalid} 条无效记录")
-    return len(pending)
+    return confirmed
 
 
 def agent(target):

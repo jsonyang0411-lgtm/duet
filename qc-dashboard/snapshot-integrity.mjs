@@ -14,5 +14,6 @@ export function canArchive(snapshot) {
   const plans = snapshot.planSnapshots;
   return !!plans && typeof plans === 'object' && !Array.isArray(plans) &&
     (!snapshot.meta.planId || Object.hasOwn(plans, snapshot.meta.planId)) &&
-    Object.values(plans).every(plan => complete(plan?.meta));
+    Object.entries(plans).every(([id, plan]) => id && complete(plan?.meta) &&
+      plan.meta.planId === id && snapshot.meta.day && plan.meta.day === snapshot.meta.day);
 }

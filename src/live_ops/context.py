@@ -24,23 +24,29 @@ def fragment(text: str) -> bool:
     return bool(_FRAGMENTS.match(body) or _MATERIAL.fullmatch(body) or _FRAGMENTS.match(_MATERIAL.sub("", body).strip(" ,、。")))
 
 
-_MATERIAL = re.compile(r"(?:素材|视频)(?:\s*(?:ID|编号))?\s*(尾号)?\s*([0-9]{4,24})(?![0-9]|\s*元?\s*[-—–]\s*\d|\s*元\s*跑)", re.I)
+_MATERIAL_LABEL = r"(?:素材|视频)(?:\s*(?:ID|编号))?"
+_MATERIAL_VALUE = r"\s*(尾号)?\s*([0-9]{4,24})(?![0-9]|\s*元?\s*[-—–]\s*\d|\s*元\s*跑)"
+_MATERIAL = re.compile(_MATERIAL_LABEL + _MATERIAL_VALUE, re.I)
 _CORRECTION = re.compile(r"第\s*([1-6一二两三四五六])\s*(?:条|档)\s*(?:改为|改成|改到|更正为|改)\s*"
                          r"(\d+(?:\.\d+)?)元?\s*[-—–]\s*(\d+(?:\.\d+)?)(?:小时|[hH])?")
 
-_CHANGE_MATERIAL = re.compile(r"[\s,，]*(?:改成|改为|换成|换为|更正为|更正成)\s*(?=(?:素材|视频))")
+_CHANGE_MATERIAL = re.compile(
+    rf"[\s,]*(?:改成|改为|换成|换为|更正为|更正成)\s*({_MATERIAL_LABEL})?{_MATERIAL_VALUE}"
+    r"(?!\s*(?:元|块|小时|分钟|[hH]\b|[.]\d))", re.I)
 
 
 def material_clue(text):
-    # 改动只替换紧邻的上一条。另一条并列素材以及其他独立改动仍须核对。
+    # 只允许紧跟素材的更正省略“素材”，并列编号互不覆盖。省略标签时保留原来的尾号语义。
     clues = []
     end = 0
     text = unicodedata.normalize("NFKC", text)
-    for match in _MATERIAL.finditer(text):
-        if clues and (change := _CHANGE_MATERIAL.match(text, end)) and change.end() == match.start():
-            clues.pop()
-        clues.append((bool(match[1]), match[2]))
+    while match := _MATERIAL.search(text, end):
+        suffix, value = bool(match[1]), match[2]
         end = match.end()
+        while change := _CHANGE_MATERIAL.match(text, end):
+            suffix = bool(change[2]) or (not change[1] and suffix)
+            value, end = change[3], change.end()
+        clues.append((suffix, value))
     return clues
 
 
@@ -61,7 +67,7 @@ def local_reply(engine, store, text):
 
 def wants_fresh(text):
     """只认本轮提出的实时要求，排除明确否定的时间词。"""
-    body = re.sub(r"(?:不(?:必|想|用|要|需要|看|查)?|无需|别)(?:再|看|查|读|用|取|刷新|的)*(?:实时|最新)", "", text.replace(" ", ""))
+    body = re.sub(r"(?:不(?:是|必|想|用|要|需要|看|查)?|无需|别)(?:再|看|查|读|用|拉|取|刷新|的)*(?:实时|最新)", "", text.replace(" ", ""))
     return bool(re.search("最新|实时", body))
 
 

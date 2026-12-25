@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
 from src.agent.console import no_quick_edit
-from src.agent.age import FRESH, LATE, NO_CLOCK, OLD, Ages
+from src.agent.age import LATE, NO_CLOCK, OLD, Ages
 from src.agent.filelock import TryLock
 from src.agent.outbox import Outbox
 from src.agent.wechat import Relay, RelayError
@@ -350,7 +350,7 @@ class LiveWatch:
                 self.state["reread"] = True
             if not reread:
                 self._save()
-            if self._read_live_lines() or (body.get("dropped") and not events):
+            if self._read_live_lines() or (not reread and body.get("dropped") and not events):
                 with self._state_lock:
                     self.state["cursor"] = cursor
                     self._read_cursor = None
@@ -413,21 +413,21 @@ class LiveWatch:
     def _read_live_lines(self) -> bool:
         lines = [ln for ln in (self.relay.chat(self.live_chat_ref, LIVE_LINES).get("lines") or [])
                  if isinstance(ln, dict)]
-        if not lines:
-            return False
         with self._state_lock:
             seen = set(self.state["seen"])
         fresh = [ln for ln in lines if str(ln.get("id")) not in seen
                  and ln.get("who") not in ("me", "", None, "agent") and ln.get("kind") != "system"]
-        verdict = self.ages.verdict() if fresh else FRESH
+        # 群事件可能先于正文抵达。只有旧消息时必须保留补读标志和原事件时效。
+        if not fresh:
+            return False
+        verdict = self.ages.verdict()
         self.ages.clear()
         if verdict in (OLD, LATE):
             self._remember(*(str(ln["id"]) for ln in fresh))
             self._save()
-            if fresh:
-                with trace.bind(self.settings.workspace):
-                    trace.event("blocked", reason=verdict, count=len(fresh), ok=False)
-                    self.tell("刚收到的消息过老或是微信延迟同步，未执行任何口令/审批；请重新发一次。")
+            with trace.bind(self.settings.workspace):
+                trace.event("blocked", reason=verdict, count=len(fresh), ok=False)
+                self.tell("刚收到的消息过老或是微信延迟同步，未执行任何口令/审批；请重新发一次。")
             return True
         # 先固定整批确认看得到的单号与摘要，不能确认同批口令或并发参谋稍后才产生的卡。
         known = None

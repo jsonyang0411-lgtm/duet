@@ -516,7 +516,10 @@ class LiveStore:
                 try:
                     state[key] = checked_state({key: raw[key]}).get(key, False)
                 except (ValueError, OverflowError):
-                    if key == "inflight" and isinstance(raw[key], dict):
+                    if key == "reread":
+                        # 不能证明已读完，恢复时只补读，不自动执行这一批确认。
+                        state[key] = True
+                    elif key == "inflight" and isinstance(raw[key], dict):
                         ids = raw[key].get("ids")
                         if isinstance(ids, list):
                             valid = [pid for pid in ids if isinstance(pid, str) and re.fullmatch("Q[0-9]+", pid)]

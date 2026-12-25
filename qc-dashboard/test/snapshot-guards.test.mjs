@@ -9,11 +9,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 // 真实启动本地服务，所有数据和模拟凭据都留在临时目录内。
-async function fixture(t, overrides = {}) {
+async function fixture(t, overrides = {}, entry = fileURLToPath(new URL('../server.mjs', import.meta.url))) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qc-snapshot-'));
   const port = 22000 + (process.pid % 1000);
   const base = 'http://127.0.0.1:' + port;
-  const server = spawn(process.execPath, [fileURLToPath(new URL('../server.mjs', import.meta.url))], {
+  const server = spawn(process.execPath, [entry], {
     env: { ...process.env, DASHBOARD_DATA_DIR: dir, DASHBOARD_PASSWORD: 'fake-view',
       INGEST_TOKEN: 'fake-write', VIEW_PASSWORD: '', REMOTE_INGEST_URL: '', HOST: '127.0.0.1', PORT: String(port), ...overrides },
   });
@@ -101,6 +101,32 @@ test('查看口令不能放进 URL，连续失败须限速，已登录用户继�
   assert.equal((await fetch(base + '/api/days', { headers: { Cookie: cookie } })).status, 200);
 });
 
+test('静态文件不跨出 public，拒绝同前缀的邻接目录和 Windows 路径', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qc-static-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const name of ['server.mjs', 'snapshot-integrity.mjs', 'video-utils.mjs', 'ops-log.mjs']) {
+    fs.copyFileSync(new URL('../' + name, import.meta.url), path.join(dir, name));
+  }
+  for (const folder of ['public', 'public-old']) {
+    fs.mkdirSync(path.join(dir, folder));
+    fs.writeFileSync(path.join(dir, folder, 'probe.txt'), folder);
+  }
+  // 目录链接的真实路径与 public 同前缀，漏掉分隔符检查就会误放行。
+  fs.symlinkSync(path.join(dir, 'public-old'), path.join(dir, 'public', 'old'), 'junction');
+  const { base } = await fixture(t, {}, path.join(dir, 'server.mjs'));
+  // 直接传 path，避免客户端在发请求前先归一化反斜杠。
+  const get = raw => new Promise((resolve, reject) => {
+    http.get({ hostname: '127.0.0.1', port: new URL(base).port, path: raw }, res => {
+      res.resume();
+      resolve(res.statusCode);
+    }).on('error', reject);
+  });
+  assert.equal(await get('/probe.txt'), 200);
+  for (const raw of ['/old/probe.txt', '/..\\public-old\\probe.txt', '/..%5cpublic-old%5cprobe.txt']) {
+    assert.equal(await get(raw), 404, raw);
+  }
+});
+
 test('两种查看认证兼容，导出 CSV 时标题按文字处理', async t => {
   const { base, file } = await fixture(t, { VIEW_PASSWORD: 'fake-basic' });
   const basic = { Authorization: 'Basic ' + Buffer.from('viewer:fake-basic').toString('base64') };
@@ -108,12 +134,16 @@ test('两种查看认证兼容，导出 CSV 时标题按文字处理', async t =
   assert.equal((await fetch(base, { headers: basic })).status, 200);
   assert.equal((await fetch(base + '/api/days', { headers: basic })).status, 401);
   const day = '2026-12-19';
+  const protectedTitles = ['=示例', '+示例', '-示例', '@示例', '  =示例', '\t制表', '\r回车', '\n换行'];
+  const titles = [...protectedTitles, '正常"标题",含逗号'];
   fs.writeFileSync(file('daily/' + day + '.json'), JSON.stringify({
-    meta: { day, planId: '1' }, videoMain: [{ title: '=示例', materialId: '3', cost: 2 }],
+    meta: { day, planId: '1' }, videoMain: titles.map((title, i) => ({ title, materialId: String(i + 1), cost: 2 })),
   }));
   const response = await fetch(base + '/api/videos.csv', { headers: { ...basic, 'X-Dashboard-Key': 'fake-view' } });
   assert.equal(response.status, 200);
-  assert.ok((await response.text()).includes('"\'=示例"'));
+  const csv = await response.text();
+  for (const title of protectedTitles) assert.ok(csv.includes(`,"'${title}",`), JSON.stringify(title));
+  assert.ok(csv.includes(',"正常""标题"",含逗号",'));
 });
 
 test('超限原文、超限解压和坏压缩数据只拒绝该次上报', async t => {

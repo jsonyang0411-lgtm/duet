@@ -172,7 +172,8 @@ def test_collector_to_live_ops(tmp_path, fake, clock, has_material):
     row, = snap["heat_tasks"]
     assert (row["task_id"], row["orders"], row["cost"]) == (NOBID, 2, 20)
     assert row["group"] == ("叠投" if has_material else "放量·素材未知")
-    assert snap["complete"] is has_material and engine.cache_path.exists() is has_material
+    assert snap["complete"] is has_material and engine.dashboard_cache_path.exists() is has_material
+    assert not engine.cache_path.exists()
 
 
 @pytest.mark.parametrize("updated", [True, False])

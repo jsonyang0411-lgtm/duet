@@ -86,8 +86,10 @@ class Sentinel:
             pass
         except (OSError, ValueError):
             # 无法确认来源时保留标记，由执行引擎继续拦截，不能误报已解除。
-            state["paused_code"] = 0
-            self.log("哨兵暂停标记异常，保留原文件，请人工核查")
+            state.update(paused_code=0, paused_until=0.0)
+            message = "哨兵暂停标记异常，写操作仍受限，已保留原文件，请人工核查。"
+            self.log(message)
+            self.notify(message, [])
         return state
 
     def _save(self) -> None:
@@ -114,11 +116,14 @@ class Sentinel:
             self.notify(text, [])
             self.state["cooldowns"][key] = ts
 
-    def _trip(self, code: int, ts: float) -> None:
+    def _pause(self, code: int, ts: float) -> None:
         until = ts + PAUSE_SEC
         self.pause_path.parent.mkdir(parents=True, exist_ok=True)
         self._save_json(self.pause_path, {"code": code, "until": until, "at": ts})
         self.state["paused_until"], self.state["paused_code"] = until, code
+
+    def _trip(self, code: int, ts: float) -> None:
+        self._pause(code, ts)
         self.state["cooldowns"].pop(f"exit:{code}", None)
         self._alert(f"exit:{code}", f"🚨 {URGENT_HELP.get(code, '千川读取被拦')}（退出码 {code}，浏览器端口 {self.cdp_port}）。"
                                     f"写操作已暂停，{int(PAUSE_SEC // 60)} 分钟后自动复查。", ts)
@@ -196,11 +201,14 @@ class Sentinel:
                 self.state["fail_streak"] = 0
                 if self.state["paused_code"]:
                     check, problem = self._call(self.engine.doctor)
-                    if problem is None and check[1] == self.qc.EXIT_OK and check[0].get("account_verified"):
+                    code = problem.code if problem is not None else check[1]
+                    if problem is None and code == self.qc.EXIT_OK and check[0].get("account_verified"):
                         self._recover()
+                    elif code in self.qc.URGENT_EXITS:
+                        self._trip(code, ts)
                     else:
-                        self._trip(problem.code if problem and problem.code in self.qc.URGENT_EXITS
-                                   else self.state["paused_code"], ts)
+                        # 临时读失败不代表再次掉线。延长写保护，不重发上一次的急停原因。
+                        self._pause(self.state["paused_code"], ts)
                 return
             self.state["fail_streak"] += 1
             if self.state["fail_streak"] >= FAILS_BEFORE_ALERT:
