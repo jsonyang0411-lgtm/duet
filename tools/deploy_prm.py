@@ -170,6 +170,7 @@ class Controller:
     @_safe
     def preflight(self):
         _require(self.first, "未核实原 PRM 实例")
+        win.launch_flags()
         _quiet_business(self.site)
         _schedule(self.home, self.config, entering=True)
         _outbox(self.home)
@@ -264,6 +265,7 @@ class Controller:
         _files(self.repo)
         _require(_schedule(self.home, self.config, entering=False) == self.state["schedule"],
                  "调度状态发生变化，禁止重放")
+        win.launch_flags()
         # Write intent BEFORE releasing the gate. A crash here must never cause a blind second launch.
         self._record("launching")
         self.lock.release()

@@ -65,6 +65,7 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(api.win, "check_owner", lambda root, pid: api._require(s.owned, "wrong owner"))
     monkeypatch.setattr(api.win, "observe", observe)
     monkeypatch.setattr(api.win, "wait_exit", wait_exit)
+    monkeypatch.setattr(api.win, "launch_flags", lambda: 16)
     monkeypatch.setattr(api.win, "launch", launch)
     def create():
         return api.Controller(site, dict(changed_files=["tools/deploy_prm.py"]), s.received.append)
@@ -77,7 +78,44 @@ def rig(tmp_path, monkeypatch):
         s.controller.close()
 
 
-def test_handoff_old_cmd_and_real_exclusive_lock(rig):
+def _blocked_job():
+    raise api.rt._Blocked("当前命令行容器退出时会回收子进程")
+
+
+def test_job_blocks_preflight_and_pause_before_restart_request(rig, monkeypatch):
+    r, c = rig, rig.controller
+    status = r.status()
+    monkeypatch.setattr(api.win, "launch_flags", _blocked_job)
+    monkeypatch.setattr(c, "_take_lock", lambda old: pytest.fail("unexpected restart request"))
+    with pytest.raises(api.rt._Blocked, match="回收子进程"):
+        c.preflight()
+    with pytest.raises(api.rt._Blocked, match="回收子进程"):
+        c.pause(status)
+    assert not r.marker.exists() and not r.received and not c.state
+    assert r.live == OLD and c.lock.handle is None and not r.starts
+
+
+@pytest.mark.parametrize("fresh_controller", [False, True])
+def test_job_blocks_resume_before_launch_intent_or_unlock(rig, monkeypatch, fresh_controller):
+    r = rig
+    r.controller.pause(r.status())
+    if fresh_controller:
+        r.controller.close()
+        r.controller = r.create()
+        r.controller.bind(r.received[-1])
+    c = r.controller
+    status = r.status()
+    monkeypatch.setattr(api.win, "launch_flags", _blocked_job)
+    with monkeypatch.context() as patch:
+        patch.setattr(c.lock, "release", lambda: pytest.fail("unexpected lock release"))
+        with pytest.raises(api.rt._Blocked, match="回收子进程"):
+            c.resume(status)
+    assert [s["phase"] for s in r.received] == ["pausing", "held"]
+    assert c.state["phase"] == "held" and not r.starts
+    assert c.lock.handle is not None and not api.TryLock(r.lock).acquire()
+
+
+def test_handoff_old_cmd_and_real_exclusive_lock(rig, monkeypatch):
     r, c = rig, rig.controller
     status = r.status()
     assert c.preflight()["managed"] and not r.marker.exists() and not r.received
@@ -89,6 +127,7 @@ def test_handoff_old_cmd_and_real_exclusive_lock(rig):
     assert not c.lock.handle and r.starts == [92] and r.status()["prm"] == NEW
     assert [s["phase"] for s in r.received] == ["pausing", "held", "launching", "started", "running"]
     assert "secret" not in json.dumps(r.received)
+    monkeypatch.setattr(api.win, "launch_flags", _blocked_job)  # A live instance needs no new launch.
     c.resume(r.status())
     assert r.starts == [92]
     assert other.acquire()

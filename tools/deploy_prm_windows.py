@@ -199,6 +199,82 @@ def wait_exit(pid: int, timeout: float) -> int:
         _require(kernel.CloseHandle(handle), "无法释放 PRM 候锁进程句柄")
 
 
+_JOB_EXTENDED_LIMIT_INFO = 9
+_LIMIT_BREAKAWAY_OK = 0x00000800
+_LIMIT_SILENT_BREAKAWAY_OK = 0x00001000
+_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+
+class _JobBasicLimitInfo(ctypes.Structure):
+    _fields_ = [
+        ("per_process_user_time_limit", ctypes.c_int64),
+        ("per_job_user_time_limit", ctypes.c_int64),
+        ("limit_flags", ctypes.c_uint32),
+        ("minimum_working_set_size", ctypes.c_size_t),
+        ("maximum_working_set_size", ctypes.c_size_t),
+        ("active_process_limit", ctypes.c_uint32),
+        ("affinity", ctypes.c_size_t),
+        ("priority_class", ctypes.c_uint32),
+        ("scheduling_class", ctypes.c_uint32),
+    ]
+    # Win32 rounds the structure up to 8 bytes even on x86. Some POSIX x86 ABIs do not.
+    if ctypes.sizeof(ctypes.c_size_t) == 4 and ctypes.alignment(ctypes.c_int64) == 4:
+        _fields_.append(("_padding", ctypes.c_uint32))
+
+
+class _IoCounters(ctypes.Structure):
+    _fields_ = [
+        ("read_operation_count", ctypes.c_uint64),
+        ("write_operation_count", ctypes.c_uint64),
+        ("other_operation_count", ctypes.c_uint64),
+        ("read_transfer_count", ctypes.c_uint64),
+        ("write_transfer_count", ctypes.c_uint64),
+        ("other_transfer_count", ctypes.c_uint64),
+    ]
+
+
+class _JobExtendedLimitInfo(ctypes.Structure):
+    _fields_ = [
+        ("basic", _JobBasicLimitInfo),
+        ("io", _IoCounters),
+        ("process_memory", ctypes.c_size_t),
+        ("job_memory", ctypes.c_size_t),
+        ("peak_process_memory", ctypes.c_size_t),
+        ("peak_job_memory", ctypes.c_size_t),
+    ]
+
+
+@_safe
+def launch_flags() -> int:
+    """A new console alone does not protect the worker when the caller's job closes."""
+    console = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x10)
+    unknown = "无法核实当前命令行进程作业约束，请改用本机独立 PowerShell 窗口执行"
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetCurrentProcess.argtypes = []
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel.IsProcessInJob.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+    kernel.IsProcessInJob.restype = ctypes.c_int
+    in_job = ctypes.c_int()
+    _require(kernel.IsProcessInJob(kernel.GetCurrentProcess(), None, ctypes.byref(in_job)), unknown)
+    if not in_job.value:
+        return console
+
+    query = kernel.QueryInformationJobObject
+    query.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32,
+                      ctypes.POINTER(ctypes.c_uint32)]
+    query.restype = ctypes.c_int
+    info = _JobExtendedLimitInfo()
+    _require(query(None, _JOB_EXTENDED_LIMIT_INFO, ctypes.byref(info), ctypes.sizeof(info), None), unknown)
+    flags = info.basic.limit_flags
+    # Request explicit breakaway only when necessary. An outer job may deny it.
+    if not (flags & _LIMIT_KILL_ON_JOB_CLOSE) or flags & _LIMIT_SILENT_BREAKAWAY_OK:
+        return console
+    if flags & _LIMIT_BREAKAWAY_OK:
+        return console | _CREATE_BREAKAWAY_FROM_JOB
+    raise rt._Blocked("当前命令行容器退出时会回收子进程，请改用本机独立 PowerShell 窗口执行")
+
+
 class NotCreated(rt._Blocked):
     """Windows rejected CreateProcess. A lost receipt does not qualify."""
 
@@ -212,9 +288,10 @@ def launch(repo: Path, python: Path, home: Path) -> int:
     env = {k: v for k, v in os.environ.items() if k.upper() not in drop}
     env.update(WEBOT_PYTHON=str(python), CLAUDE_RELAY_HOME=str(home))
     line = f'"{cmd}" /d /v:off /s /c ""{script}""'
+    flags = launch_flags()
     try:
         child = subprocess.Popen(line, executable=str(cmd), cwd=repo, env=env, close_fds=True,
-                                 creationflags=subprocess.CREATE_NEW_CONSOLE)
+                                 creationflags=flags)
     except (FileNotFoundError, PermissionError):
         raise NotCreated("系统拒绝创建 PRM 启动进程，保留记录后按原目录恢复") from None
     return child.pid

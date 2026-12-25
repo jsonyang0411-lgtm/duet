@@ -1,4 +1,4 @@
-"""Synthetic worker evidence. On Windows also verify a disposable lock and a loopback-only peer."""
+"""Synthetic worker evidence and disposable Windows lock, loopback and job probes."""
 from __future__ import annotations
 
 import ctypes
@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import threading
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -54,6 +55,106 @@ with open('worker-prm.lock', 'a') as f:
                     finish.join()
         assert child.returncode == 0
         assert not win.rt._held(root / "worker-prm.lock")
+
+
+# Join from the actual interpreter, even when Popen started a venv redirector.
+# The test runner keeps the last job handle and never joins this job itself.
+_JOB_PROBE = """
+import ctypes, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+from tools import deploy_prm_windows as win
+
+k = ctypes.WinDLL("kernel32", use_last_error=True)
+handle = ctypes.c_void_p
+k.GetCurrentProcess.argtypes = []
+k.GetCurrentProcess.restype = handle
+k.IsProcessInJob.argtypes = [handle, handle, ctypes.POINTER(ctypes.c_int)]
+k.IsProcessInJob.restype = ctypes.c_int
+k.OpenJobObjectW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
+k.OpenJobObjectW.restype = handle
+k.AssignProcessToJobObject.argtypes = [handle, handle]
+k.AssignProcessToJobObject.restype = ctypes.c_int
+k.CloseHandle.argtypes = [handle]
+k.CloseHandle.restype = ctypes.c_int
+process = k.GetCurrentProcess()
+outer = ctypes.c_int()
+assert k.IsProcessInJob(process, None, ctypes.byref(outer))
+job = k.OpenJobObjectW(1, False, sys.argv[2])  # JOB_OBJECT_ASSIGN_PROCESS
+assert job
+try:
+    assert k.AssignProcessToJobObject(job, process)
+finally:
+    assert k.CloseHandle(job)
+
+try:
+    flags = win.launch_flags()
+except win.rt._Blocked as exc:
+    assert "退出时会回收子进程" in str(exc)
+    print("blocked")
+else:
+    print(flags, flush=True)
+    if flags & win._CREATE_BREAKAWAY_FROM_JOB:
+        if outer.value:
+            print("nested")
+        else:
+            # The runner sends EOF only after closing the last job handle.
+            echo = (
+                "import os, sys, threading; "
+                "threading.Timer(20, os._exit, (1,)).start(); "
+                "sys.stdin.buffer.read(); print('alive')"
+            )
+            subprocess.Popen(
+                [sys.executable, "-I", "-B", "-c", echo],
+                creationflags=subprocess.CREATE_NO_WINDOW | win._CREATE_BREAKAWAY_FROM_JOB,
+                stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr,
+            )
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Object API check")
+@pytest.mark.parametrize("limits,expected", [
+    (0, 16), (0x2000, "blocked"), (0x2800, 0x01000010), (0x3000, 16),
+])
+def test_native_job_launch_flags(tmp_path, limits, expected):
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    kernel.CreateJobObjectW.restype = ctypes.c_void_p
+    kernel.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    kernel.SetInformationJobObject.restype = ctypes.c_int
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel.CloseHandle.restype = ctypes.c_int
+    root = Path(__file__).resolve().parents[1]
+    name = "webot-test-" + os.urandom(16).hex()
+    with ExitStack() as cleanup:
+        job = kernel.CreateJobObjectW(None, name)
+        assert job
+        try:
+            info = win._JobExtendedLimitInfo()
+            info.basic.limit_flags = limits
+            assert kernel.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
+            child = cleanup.enter_context(subprocess.Popen(
+                [sys.executable, "-I", "-B", "-c", _JOB_PROBE, str(root), name], cwd=tmp_path,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            ))
+            try:
+                assert child.wait(timeout=20) == 0
+            except subprocess.TimeoutExpired:
+                child.kill()
+                pytest.fail("Job probe timed out", pytrace=False)
+        finally:
+            assert kernel.CloseHandle(job)
+        try:
+            output, _ = child.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            pytest.fail("Job probe pipe did not close", pytrace=False)
+    result, *extra = output.splitlines()
+    assert result == str(expected).encode("ascii")
+    if limits == 0x2800:
+        # An outer job may forbid breakaway. Still verify the inner job's exact flags above.
+        assert extra in ([b"nested"], [b"alive"])
+    else:
+        assert not extra
 
 
 PARENT, PID, DESKTOP, PORT, LOCAL = 103, 105, 401, 8123, 53210
@@ -103,9 +204,11 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(win, "_system_cmd", lambda: m.cmd)
     monkeypatch.setattr(win.rt, "_argv", json.loads)
     monkeypatch.setattr(win, "subprocess", SimpleNamespace(Popen=m.popen, CREATE_NEW_CONSOLE=16))
+    monkeypatch.setattr(win, "launch_flags", lambda: 16)
     # No test may read a real socket table, inspect a lock or launch an executable.
     monkeypatch.setattr(win, "ctypes", SimpleNamespace(**{k: getattr(ctypes, k) for k in (
-        "c_uint32", "byref", "create_string_buffer", "create_unicode_buffer", "c_wchar_p", "c_void_p")}))
+        "c_uint32", "byref", "create_string_buffer", "create_unicode_buffer", "c_wchar_p", "c_void_p",
+        "c_int", "POINTER", "sizeof")}))
     monkeypatch.setattr(win, "_rows", lambda family: m.rows if family == socket.AF_INET else [])
     return m
 
@@ -262,6 +365,100 @@ def test_restart_manager_refuses_unknown_or_shared_locks(monkeypatch, machine, f
     else:
         win.check_owner(machine.home, PID)
     assert ended == ([] if fail == "session" else [7])
+
+
+def test_job_extended_limit_layout():
+    wide = ctypes.sizeof(ctypes.c_void_p) == 8
+    assert win._JobBasicLimitInfo.limit_flags.offset == 16
+    assert win._JobExtendedLimitInfo.io.offset == (64 if wide else 48)
+    assert ctypes.sizeof(win._IoCounters) == 48
+    assert ctypes.sizeof(win._JobExtendedLimitInfo) == (144 if wide else 112)
+
+
+_native_launch_flags = win.launch_flags
+
+
+@pytest.fixture
+def job(machine, monkeypatch):
+    state = SimpleNamespace(limits=None, fail=None, queries=0)
+    handle = ctypes.c_void_p(-1).value
+
+    def current():
+        assert current.argtypes == [] and current.restype is ctypes.c_void_p
+        return handle
+
+    def in_job(process, job_handle, result):
+        assert in_job.argtypes == [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+        assert in_job.restype is ctypes.c_int and process == handle and job_handle is None
+        result._obj.value = int(state.limits is not None)
+        return state.fail != "membership"
+
+    def query(job_handle, kind, info, size, returned):
+        state.queries += 1
+        assert query.argtypes == [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32,
+                                  ctypes.POINTER(ctypes.c_uint32)]
+        assert query.restype is ctypes.c_int and job_handle is None and kind == 9 and returned is None
+        assert size == ctypes.sizeof(win._JobExtendedLimitInfo)
+        if state.fail == "exception":
+            raise OSError("private-path 12345 cmd.exe --token secret")
+        info._obj.basic.limit_flags = state.limits
+        return state.fail != "query"
+
+    def dll(name, use_last_error):
+        assert name == "kernel32" and use_last_error
+        return SimpleNamespace(GetCurrentProcess=current, IsProcessInJob=in_job, QueryInformationJobObject=query)
+
+    monkeypatch.setattr(win.ctypes, "WinDLL", dll, raising=False)
+    monkeypatch.setattr(win, "launch_flags", _native_launch_flags)
+    return state
+
+
+@pytest.mark.parametrize("limits,expected", [
+    (None, 16), (0, 16), (0x0800, 16),  # Breakaway permission alone does not require breakaway.
+    (0x2800, 0x01000010), (0x3000, 16), (0x3800, 16),
+])
+def test_job_launch_flags_reach_create_process(machine, job, limits, expected):
+    job.limits = limits
+    assert win.launch_flags() == expected
+    assert machine.launch() == PARENT
+    assert job.queries == (0 if limits is None else 2)
+    (_, kwargs), = machine.launched
+    assert kwargs["creationflags"] == expected
+
+
+@pytest.mark.parametrize("failure", [None, "membership", "query", "exception"])
+def test_job_blocks_before_create_process_and_redacts_errors(machine, job, failure):
+    job.limits = 0x2000
+    job.fail = failure
+    with pytest.raises(win.rt._Blocked) as exc:
+        win.launch_flags()
+    with pytest.raises(win.rt._Blocked) as launch_exc:
+        machine.launch()
+    assert not machine.launched and not isinstance(launch_exc.value, win.NotCreated)
+    assert str(launch_exc.value) == str(exc.value)
+    assert job.queries == (0 if failure == "membership" else 2)
+    if failure == "exception":
+        assert exc.value.__suppress_context__
+        assert str(exc.value) == "运行状态或响应无法核实，请就地检查，勿重复执行启停"
+    else:
+        reason = "无法核实当前命令行进程作业约束" if failure else "当前命令行容器退出时会回收子进程"
+        assert str(exc.value) == reason + "，请改用本机独立 PowerShell 窗口执行"
+
+
+@pytest.mark.parametrize("error", [PermissionError, FileNotFoundError])
+def test_breakaway_rejected_is_not_created(monkeypatch, machine, job, error):
+    job.limits = 0x2800
+
+    def refuse(line, **kwargs):
+        machine.popen(line, **kwargs)
+        raise error("private")
+
+    monkeypatch.setattr(win.subprocess, "Popen", refuse)
+    with pytest.raises(win.NotCreated) as exc:
+        machine.launch()
+    assert "private" not in str(exc.value) and exc.value.__suppress_context__
+    (_, kwargs), = machine.launched
+    assert kwargs["creationflags"] == 0x01000010
 
 
 def test_one_pinned_launch_with_no_environment_overrides_or_untrusted_shell(monkeypatch, machine):
