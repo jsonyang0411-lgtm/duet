@@ -11,7 +11,6 @@ from src.relay.group_naming import request, chat_ref
 
 
 def setup_group(d, reason=None):
-    d.settings.auto_name_group = True
     d.relay.chats[GROUP]["name"] = ""
     store = Dossiers(d.settings.agent_home / "dossiers.db")
     cid = store.create("抖音：月兔")
@@ -88,7 +87,7 @@ def test_gateway(tmp_path, monkeypatch):
     assert not g.formatted("{达人名}", "月兔")
     assert g.formatted(template, "小红书—月兔 abc12345") == "ACE7CN x 月兔"
     path = tmp_path/"config.json"
-    path.write_text(json.dumps({"agent": {"auto_name_group": True}}))
+    path.write_text("{}")
     chat = "fake@chatroom"
     now = [1000]
     monkeypatch.setattr(gw, "time", SimpleNamespace(time=lambda: now[0], sleep=lambda x: None))
@@ -142,11 +141,13 @@ def test_gateway_loopback_and_wcdb(tmp_path, monkeypatch):
             client.group_request(ref)
         assert exc.value.status == 401
         client._token = TOKEN
+        path.write_text(json.dumps(dict(token=TOKEN, relay_url=bot.url, agent={"auto_name_group": False})))
         assert not settings.load(path).auto_name_group
         with pytest.raises(RelayError) as blocked:
             client.group_request(ref)
         assert blocked.value.status == 403
-        path.write_text(json.dumps(dict(token=TOKEN, relay_url=bot.url, agent={"auto_name_group": True})))
+        path.write_text(json.dumps(dict(token=TOKEN, relay_url=bot.url, agent={})))
+        assert settings.load(path).auto_name_group
         info = client.group_request(ref)
         assert bot.ref(creator) in info["members"] and creator not in str(info)
         name = "ACE7CN x 小美"
@@ -169,6 +170,23 @@ def test_switch_off_skips_naming(d):
     d.now_look(GROUP)
     assert [i["kind"] for i in d.proposals._items(5001)] == ["send"]
     assert not store.has_link(cid, GROUP)
+    store.close()
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_default_naming_requires_one_creator(d, ambiguous):
+    enable(d)
+    store, cid = setup_group(d)
+    other = "c" * 12
+    members = [other]
+    if ambiguous:
+        store.link_chat(store.create("抖音：小鹿"), other, "小鹿")
+        members.append(HER)
+    d.w.relay.group_request = lambda ref: dict(ok=True, name="", members=members)
+    d.now_look(GROUP)
+    assert any("未能唯一确认达人" in line for line in d.told())
+    assert not store.has_link(cid, GROUP) and not d.relay.chats[GROUP]["name"]
+    assert all(item["kind"] != g.NAME for item in d.proposals._items(5001))
     store.close()
 
 

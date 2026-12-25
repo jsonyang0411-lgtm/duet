@@ -114,7 +114,7 @@ def test_daily_standard_terms(d, chat):
     prompt = d.first_text()
     assert "私聊或单达人合作群主动询问" in prompt
     assert "核实的当期活动及截止日" in prompt and "跨月不承诺续期" in prompt
-    assert "新好友开场白和货盘必须提审" in prompt
+    assert "新好友开场白和货盘可标 auto_ok=true" in prompt
     assert d.relay.sends_to(chat) == [words] and d.item()["state"] == "done"
 
 

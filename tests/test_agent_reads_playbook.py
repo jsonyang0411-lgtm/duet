@@ -100,9 +100,15 @@ def test_the_private_return_address_card_is_not_in_the_repository():
 def test_reporting_a_received_sample_gets_a_short_ack_everywhere():
     """店主 2026-12-14：她报备收到样品（含发图说「收样」）要回一句「好的老师~」，别和普通「收到」一起跳过。"""
     wording = text_of("06-话术") + "\n" + (ROOT / "tools/assistant/workfolder/rules/话术.md").read_text(encoding="utf-8")
-    for text in (wording, text_of("07-容易判错的几种"),
+    for text in (wording, text_of("07-容易判错的几种"), text_of("08-微信里做事"),
                  (ROOT / "tools/claude_relay/plan_rules.md").read_text(encoding="utf-8"),
                  ships.STANDING["signed"]):
         assert "好的老师" in text
     assert "报备收到样品" in wording and "只说「好的」「收到」" in text_of("06-话术")
     assert "还没回过这句" in ships.STANDING["signed"]
+
+
+def test_new_questions_still_get_handled_after_we_reply():
+    rules = text_of("08-微信里做事")
+    assert "已答过的不重复回，有新问题就接着处理" in rules
+    assert "这个聊天里我们已经回过了" not in rules

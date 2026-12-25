@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from ..huopan import is_huopan, top30_platform
+from ..huopan import top30_platform
 from . import readcache, sample_orders, shared_channel
 from .base import ToolError, wrap_untrusted
 from .filelock import TryLock
@@ -382,12 +382,12 @@ class Proposals:
         self._guard_single_xhs(ctx, kind, payload)
         evidence = dict(getattr(ctx, "input_versions", {}))
         ref = payload.get("ref")
-        if kind == "send" and catalogue_review(ctx, payload):
-            payload = dict(payload, auto_ok=False)
-            title += " · 请人工核对货盘平台"
-        if kind == "send" and (getattr(ctx, "new_friend", False) or
-                               any(is_huopan(f["path"]) for f in payload.get("files") or [])):
-            payload = dict(payload, auto_ok=False, owner_review=True)
+        if kind == "send":
+            review = catalogue_review(ctx, payload)
+            if review:
+                title += " · 请人工核对货盘平台"
+            if review or (ctx.new_friend and ctx.friend_hold):
+                payload = dict(payload, auto_ok=False, owner_review=True)
         admin = self._admin_ref
         if admin and (admin in evidence or ref == admin):
             evidence.pop(admin, None)
@@ -934,7 +934,7 @@ class Proposals:
                 if self._paused() or not req.locked(self._db, item):
                     why = req.UNREAD
                 if automatic is not None and item["kind"] == "send" and item["payload"].get("owner_review"):
-                    why = "新好友开场白和货盘需要店主确认"
+                    why = "这条消息需要店主确认"
                 if automatic is not None and item["kind"] == "order":
                     if item["payload"].get("manual_stock"):
                         why = "库存待核实，请店主确认整单后手动执行"

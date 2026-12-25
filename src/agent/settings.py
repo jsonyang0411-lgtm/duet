@@ -30,7 +30,7 @@
                                   # 口令 or her own word of it in these days (0 = always ask as before)
       "ship_candidate_groups": 2,      # a parcel whose creator has no dossier: this many chats of the most recently active
       "ship_candidate_recent": 50,     # ``ship_candidate_recent`` whose names look like her nickname go to the operator (0 = none)
-      "auto_name_group": false,        # uniquely linked, unnamed WeChat groups only
+      "auto_name_group": true,        # uniquely linked, unnamed WeChat groups only
       "delegation_write_receipt": "compact",  # realtime_writes: one alert for confirmed background writes under an owner grant
       "group_name_template": "ACE7CN x {达人名}",  # at most 30 characters after substitution
       "catalog_fresh_hours": 24,      # freshness threshold for the opening check
@@ -183,7 +183,7 @@ DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com"
                     "stream": True, "stream_idle_sec": 60}
 THINKING_LEVELS = ("default", "off", "low")
 THINKING_BUDGET_MIN = 1024                           # the messages endpoint takes no smaller budget (``low`` is this one)
-DEFAULTS = {**chat_vision.DEFAULTS, "catalog_fresh_hours": 24, "auto_name_group": False, "group_name_template": "ACE7CN x {达人名}", "stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 900,
+DEFAULTS = {**chat_vision.DEFAULTS, "catalog_fresh_hours": 24, "auto_name_group": True, "group_name_template": "ACE7CN x {达人名}", "stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 900,
             "looks_per_hour": 120, "first_looks_per_hour": 40, "daily_pause_after": 2,
             "delegation_write_receipt": "compact",
             "max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20,

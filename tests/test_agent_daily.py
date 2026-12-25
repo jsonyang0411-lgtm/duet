@@ -32,6 +32,20 @@ def test_daily_owner_only(d):
     assert d.auto()["mode"] == "manual" and not d.w._daily
 
 
+def test_daily_handles_a_new_question_after_our_reply(d):
+    enable(d)
+    answers = ["老师，这款是羊毛混纺。", "老师，头围可以调节。"]
+    for question, answer in zip(["这款是什么材质？", "那头围能调吗？"], answers):
+        d.relay.say(HER, question, at=int(d.clock()))
+        reply(d, text=answer)
+        d.now_look()
+        d.relay.say(HER, answer, who="me", at=int(d.clock()))
+        d.clock.advance(5)
+    d.step(30)
+    assert d.relay.sends_to(HER) == answers
+    assert not d.proposals._open_bundles()
+
+
 @pytest.mark.parametrize("words", [
     "老师，这是 ACE7CN 本季的搭配图，您看看～",
     "老师，您看最后两页的毛呢款，和上次选的那件大衣很搭～",
@@ -543,8 +557,8 @@ def test_native_daily_close_cancels_its_deferred_reply(d):
 
 
 @pytest.mark.parametrize("platform", ["抖音", "小红书", "淘宝"])
-def test_daily_top30_waits_for_approval(d, platform):
-    """日常自动不能绕过分平台货盘的人工确认。"""
+def test_daily_top30_auto_send(d, platform):
+    """当前聊天有唯一平台，日常自动可发送一张对应的货盘。"""
     enable(d)
     root = d.tmp / "shop_ws"
     name = f"assets/huopan/货盘-{platform}TOP30.jpg"
@@ -555,8 +569,10 @@ def test_daily_top30_waits_for_approval(d, platform):
     d.relay.say(GROUP, f"发一下{platform}货盘", at=int(d.clock()), who="她")
     reply(d, chat=GROUP, text="老师，这是我们当季的货盘，您看看", files=[name])
     d.now_look(GROUP)
-    assert d.relay.sends_to(GROUP) == []
-    assert d.item()["state"] == "proposed"
+    assert d.relay.sends_to(GROUP) == ["老师，这是我们当季的货盘，您看看"]
+    assert d.item()["state"] == "done"
+    assert len(d.relay.uploads) == 1
+
 
 def test_watch_config_defaults_overrides_and_validation(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_RELAY_HOME", str(tmp_path))

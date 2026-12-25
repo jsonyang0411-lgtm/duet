@@ -114,6 +114,7 @@ class Ctx:
     sample_drafts: dict = field(default_factory=dict)  # current turn, no receiver details
     new_friend: bool = False  # verified notice / linked event on this background turn
     friend_hold: str = ""
+    friend_buyin: bool = False  # 仅当前私聊已核实的百应好友关联
     sample_selection: Any = None  # numbered map from the owner reply, this turn only
     sheet_revision: Any = None  # scoped to a single owner correction
     hat_scope: str = ""  # watch batch, supplied by the door

@@ -113,7 +113,7 @@ def test_auto_send_holds_for_card_when_model_not_auto_ok_redline_or_notice_prese
 @pytest.mark.parametrize("incoming,attachment,expected", [
     ("想看看小红书货盘", "货盘-抖音TOP30.jpg", "refused"),
     ("想看看小红书货盘", "01-马术骑士帽.png", "refused"),
-    ("想看看小红书货盘", "货盘-小红书TOP30.jpg", "approval"),
+    ("想看看小红书货盘", "货盘-小红书TOP30.jpg", "auto"),
     ("看看淘宝和小红书的货盘", "货盘-小红书TOP30.jpg", "review"),
     ("想看货盘", "货盘-抖音TOP30.jpg", "review"),
 ])
@@ -133,12 +133,12 @@ def test_catalogue_uses_only_this_turns_incoming_text(d, incoming, attachment, e
     d.client.replies += [rep("", ("propose_wechat_send", {"chat": HER, "text": "老师，请查收", "files": [rel],
                                                           "auto_ok": True})), rep("好")]
     d.look(HER, at=now)
+    if expected == "auto":
+        assert d.item()["state"] == "done" and d.relay.sends_to(HER) == ["老师，请查收"]
+        return
     assert not d.relay.sends_to(HER)
-    if expected == "approval":
-        assert d.item()["state"] == "proposed" and d.item()["payload"]["owner_review"]
-        d.operator_says("执行 5001")
-        assert d.relay.sends_to(HER) == ["老师，请查收"]
     if expected == "review":
+        assert d.item()["state"] == "proposed" and d.item()["payload"]["owner_review"]
         assert d.item()["payload"]["auto_ok"] is False and "请人工核对货盘平台" in d.item()["title"]
         d.operator_says("执行 5001")
         assert d.relay.sends_to(HER) == ["老师，请查收"]
@@ -146,7 +146,7 @@ def test_catalogue_uses_only_this_turns_incoming_text(d, incoming, attachment, e
         assert not d.proposals.waiting() and not d.relay.uploads
 
 
-def test_catalogue_always_waits_and_outbox_obeys_policy(d):
+def test_legacy_catalogue_waits_and_outbox_obeys_policy(d):
     # Prepare an assets/ image and an outbox/ image
     shop_ws = d.tmp / "shop_ws"
     asset_img = shop_ws / "assets" / "货盘.png"
@@ -159,7 +159,7 @@ def test_catalogue_always_waits_and_outbox_obeys_policy(d):
 
     d.operator_says("开私信自动")
 
-    # 货盘即使来自官方素材目录，也要等店主确认。
+    # 旧版货盘即使来自官方素材目录，也要等店主确认。
     d.relay.went.clear()
     d.client.replies += [rep("", ("propose_wechat_send", {"chat": HER, "text": "老师，货盘发您～", "files": ["assets/货盘.png"], "auto_ok": True})), rep("好")]
     d.look(HER)

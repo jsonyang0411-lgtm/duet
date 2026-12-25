@@ -240,24 +240,30 @@ def confirmed_rename(relay, ref, old_kind, chat):
     return False
 
 def catalogue_review(ctx, payload: dict) -> bool:
-    """平台只取店主本轮要求或本轮目标聊天的原话。文案不能给自己授权。"""
+    """按本轮原话或当前私聊已核实的百应关联选平台，发送文案不能给自己授权。"""
     files = payload.get("files") or []
     if len(files) != 1:
-        return False
+        return any(is_huopan(f["path"]) for f in files)
     path = files[0]["path"]
     platform = top30_platform(path)
     if not platform and not is_category_chart(path):
-        return False
+        return is_huopan(path)
     request = ctx.shared_request if ctx.by in ("", "operator") else ""
     if ctx.by == "look" and ctx.focus == payload["ref"]:
         request = ctx.focus_request
     if not platform:
         if is_catalogue_request(request):
             raise ToolError("本轮要的是当季货盘，请只附一张对应平台的 TOP30 图，不能用分类图代替。")
-        return not request or conflicting_platforms(request)
+        return True
     wanted = requested_platform(request)
     if wanted and wanted != platform:
         raise ToolError(f"货盘与本轮指定的平台不一致，请只附 {top30_path(wanted)}。")
+    if ctx.by == "look" and ctx.focus == payload["ref"] and ctx.friend_buyin:
+        if conflicting_platforms(request) or (wanted and wanted != "dy"):
+            return True
+        if platform != "dy":
+            raise ToolError(f"已核实本私聊的百应关联，请只附 {top30_path('dy')}。")
+        wanted = "dy"
     return not wanted or conflicting_platforms(" ".join(payload["messages"]))
 
 

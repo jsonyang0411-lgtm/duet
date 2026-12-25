@@ -274,12 +274,16 @@ def test_daily_demo_and_full_are_mutually_exclusive():
         full = page.get_by_role("switch", name="全权托管")
         daily.click()
         page.get_by_text("单达人合作群主动询问时，可报标准 25% 佣金、直播日常价 9 折", exact=False).wait_for()
+        page.get_by_text("可自动发新好友开场白和货盘。货盘只发一张对应平台的 TOP30 图，平台不明须确认。").wait_for()
+        page.get_by_text("默认仅为归属唯一的无名群自动起名，可在配置中关闭。").wait_for()
         page.get_by_role("button", name="取消", exact=True).click()
         assert daily.get_attribute("aria-checked") == "false"
         daily.click()
         page.get_by_role("button", name="开启日常自动").click()
         page.get_by_role("button", name="本机设置").click()
         page.get_by_text("店主微信私聊发送「关闭日常自动」").wait_for()
+        page.get_by_text("货盘按平台只发一张 TOP30 图，平台不明须确认。").wait_for()
+        page.get_by_text("默认仅为归属唯一的无名群自动起名，可在配置中关闭。").wait_for()
         assert full.get_attribute("aria-checked") == "false"
         for width, height in [(1280, 850), (1024, 768), (900, 600)]:
             page.set_viewport_size(dict(width=width, height=height))

@@ -30,7 +30,7 @@ def request(door, body, write):
     if live and write:
         return 200, {"ok": False, "reason": "has_name", "name": live}
     policy = json.loads(door._config_path.read_text(encoding="utf-8-sig")).get("agent", {})
-    if policy.get("auto_name_group", False) is not True:
+    if policy.get("auto_name_group", True) is not True:
         return 403, {}
     members = reader.group_members(chat)
     if not members:

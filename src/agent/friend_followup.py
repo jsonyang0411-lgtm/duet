@@ -101,9 +101,10 @@ def prepare(book, ctx, page, look, settings):
     ctx.friend_hold = status
     hint = "平台和达人身份请从已关联档案核实"
     if linked:
-        hint = ("抖音百应已关联" if linked[2] else "好友已关联，平台待核实") + "，昵称" + wrap_untrusted(linked[1] or "待核实")
+        ctx.friend_buyin = bool(linked[1] and linked[2])
+        hint = ("抖音百应已关联" if ctx.friend_buyin else "好友已关联，平台待核实") + "，昵称" + wrap_untrusted(linked[1] or "待核实")
     action = (status + "，本轮不重复提议或发送。" if status else
               "未见已发货盘。核实是合作达人且未拒绝后，先用 asset_list 找官方当季货盘，"
               "用 propose_wechat_send 提议给本私聊，结合上下文自然打招呼，"
-              "只附一张对应平台的 TOP30 图，开场白和货盘标 auto_ok=false，等店主审批。")
+              "只附一张对应平台的 TOP30 图。核实无误标 auto_ok=true，按当前授权发送。平台不明或有冲突时留给店主确认。")
     return "\n【新好友通过验证】" + hint + "。" + action
