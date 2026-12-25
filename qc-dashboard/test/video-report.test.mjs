@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { mergePreviousVideoRows } from '../video-utils.mjs';
+import { aggregateVideos, mergePreviousVideoRows } from '../video-utils.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const collector = path.join(root, 'collector.mjs');
@@ -70,8 +70,7 @@ test('同名素材缺完整编号时保留原行，不按标题或账号内短�
   assert.equal(mergePreviousVideoRows(rows, [], false).length, 4);
 });
 
-test('日报只累计各计划的日终值，按完整素材和达人隔离，保留真实零和缺数', async () => {
-  const { aggregateVideos } = await import('../video-utils.mjs');
+test('日报只累计各计划的日终值，按完整素材和达人隔离，保留真实零和缺数', () => {
   const materialId = '7222000011112222333';
   const day = '2026-12-04';
   const part = (planId, awemeId, cost, watch) => ({
@@ -90,4 +89,32 @@ test('日报只累计各计划的日终值，按完整素材和达人隔离，�
   assert.equal(single.plans.length, 3);
   assert.equal(aggregateVideos([today], { planId: 'C', awemeId: 'anchor' }).videoMain.length, 0);
   assert.equal(aggregateVideos([a]).videoMain[0].cost, 10);
+});
+
+test('历史日报整日剔除残缺档，避免只累计正常的子计划或错用旧视频', () => {
+  const day = '2026-12-05';
+  const meta = { day, complete: true, planId: 'A', scene: 'overall', awemeId: 'anchor' };
+  const row = { materialId: '123', cost: 900 };
+  const a = { meta, videoMain: [row], videoAssist: [row] };
+  const sections = { heat: { status: 'ok' }, boost: { status: 'ok' }, search: { status: 'empty' },
+    videos: { status: 'error' }, heating: { status: 'skipped' } };
+  const bad = [
+    { meta: { day } }, { meta, planSnapshots: { A: a, B: { meta: { ...meta, planId: 'B' } } } },
+    { ...a, meta: { day }, planSnapshots: {} },
+    { ...a, meta: { ...meta, complete: false } }, { ...a, meta: { ...meta, error: '读取异常' } },
+    { ...a, meta: { ...meta, sections } }, { ...a, meta: { day, error: '旧档缺页' } },
+    { ...a, meta: { day, sections } }, { ...a, planSnapshots: {} }, { ...a, videoMain: [null] }, { ...a, videoAssist: {} },
+    ...[{ complete: false }, { error: '分页失败' }, { sections }, { day: '2026-12-04' },
+      { planId: 'A' }, { complete: undefined }].map(patch => ({
+      ...a, planSnapshots: { A: a, B: { meta: { ...meta, planId: 'B', ...patch } } },
+    })),
+  ];
+  const valid = { meta: { ...meta, day: '2026-12-06', planId: 'C' }, videoMain: [{ ...row, cost: 0 }] };
+  assert.equal(aggregateVideos([{ ...a, planSnapshots: { A: a } }]).videoMain[0].cost, 900);
+  const report = aggregateVideos([...bad, valid]);
+  assert.deepEqual(report.days, [valid.meta.day]);
+  assert.deepEqual(report.plans.map(p => p.id), ['C']);
+  assert.deepEqual(report.videoMain.map(v => [v.cost, v.ord]), [[0, null]]);
+  assert.deepEqual(report.videoAssist, []);
+  assert.deepEqual(aggregateVideos(bad, { planId: 'A' }).videoMain, []);
 });

@@ -8,12 +8,36 @@ function complete(meta) {
       ['ok', 'empty', 'unsupported', 'skipped'].includes(s?.status));
 }
 
-export function canArchive(snapshot) {
-  if (!complete(snapshot?.meta)) return false;
+function validSnapshot(snapshot, accepts) {
+  if (!accepts(snapshot)) return false;
   if (!('planSnapshots' in snapshot)) return true;
   const plans = snapshot.planSnapshots;
   return !!plans && typeof plans === 'object' && !Array.isArray(plans) &&
     (!snapshot.meta.planId || Object.hasOwn(plans, snapshot.meta.planId)) &&
-    Object.entries(plans).every(([id, plan]) => id && complete(plan?.meta) &&
+    Object.entries(plans).every(([id, plan]) => id && accepts(plan) &&
       plan.meta.planId === id && snapshot.meta.day && plan.meta.day === snapshot.meta.day);
+}
+
+export function canArchive(snapshot) {
+  return validSnapshot(snapshot, part => complete(part?.meta));
+}
+
+// 最早的日档没有完整性标记。仅整份均为旧格式时允许读取，不能放宽新归档的写入要求。
+function legacy(meta) {
+  return !!meta?.day && !meta.error && !('complete' in meta) && !('sections' in meta);
+}
+
+function validRows(rows) {
+  return rows === undefined ||
+    (Array.isArray(rows) && rows.every(row => row && typeof row === 'object' && !Array.isArray(row)));
+}
+
+export function canReadDaily(snapshot) {
+  if (!snapshot?.meta?.day) return false;
+  const checkMeta = legacy(snapshot.meta) ? legacy : complete;
+  const plans = snapshot.planSnapshots;
+  if (plans && !Object.keys(plans).length) return false;
+  return validSnapshot(snapshot, part => checkMeta(part?.meta) &&
+    validRows(part.videoMain) && validRows(part.videoAssist) &&
+    ((part === snapshot && plans) || part.videoMain !== undefined || part.videoAssist !== undefined));
 }

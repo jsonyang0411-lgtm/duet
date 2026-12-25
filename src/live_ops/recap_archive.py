@@ -8,6 +8,7 @@ import os
 import re
 import tempfile
 import threading
+import zlib
 from collections import defaultdict
 from pathlib import Path
 
@@ -44,6 +45,25 @@ def _save(path, value):
     if path.suffix == ".gz":
         data = gzip.compress(data, compresslevel=1, mtime=0)
     _publish(path, data)
+
+
+def _read_sample(path):
+    """保留损坏的原文件，同秒去重和回放均继续读取其他采样。"""
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as src:
+            frame = json.load(src)
+        if not isinstance(frame, dict) or not all(
+                isinstance(frame.get(k), str) and frame[k] for k in ("kind", "at", "seen_at")):
+            raise ValueError("复盘采样缺少类型或时间")
+        if frame["kind"] == "tasks":
+            rows = frame.get("rows")
+            if not isinstance(rows, list) or any(
+                    not isinstance(r, dict) or not isinstance(r.get("id"), (str, int)) for r in rows):
+                raise ValueError("任务采样格式错误")
+        return frame
+    except (gzip.BadGzipFile, EOFError, zlib.error, ValueError) as exc:
+        logging.getLogger(__name__).warning("跳过损坏的复盘采样 %s（%s）", path.name, type(exc).__name__)
+        return None
 
 
 def _key(value):
@@ -111,9 +131,8 @@ class Recorder:
         with self.lock:
             index = 0
             while path.exists():
-                with gzip.open(path, "rt", encoding="utf-8") as src:
-                    previous = json.load(src)
-                if dict(previous, seen_at=None) == dict(frame, seen_at=None):
+                previous = _read_sample(path)
+                if previous is not None and dict(previous, seen_at=None) == dict(frame, seen_at=None):
                     return
                 index += 1
                 path = directory / "samples" / f"{name}-{index:04d}.json.gz"
@@ -145,7 +164,8 @@ class Recorder:
             raw = data.get("rows")
             complete = (data.get("planId") == plan and data.get("listKey") == "present" and isinstance(raw, list)
                         and data.get("complete", True) is True and data.get("readToEnd", True) is True
-                        and not any(data.get(k) for k in ("duplicateIds", "totalExceeded", "moduleErrors", "filterIds"))
+                        and not any(data.get(k) for k in ("duplicateIds", "totalExceeded", "moduleErrors", "filterIds",
+                                                          "statsMissing", "statsMapMissing"))
                         and all(data.get(k) in (None, len(raw)) for k in ("returned", "total"))
                         and all(isinstance(r, dict) and r.get("modifyTs") for r in raw))
             try:
@@ -185,9 +205,8 @@ def read_samples(directory, cutoff=None):
     limit = stamp(cutoff) if cutoff else None
     prior = {}
     for path in sorted((directory / "samples").glob("*.json.gz")):
-        with gzip.open(path, "rt", encoding="utf-8") as src:
-            frame = json.load(src)
-        if limit and max(frame["at"], frame["seen_at"]) > limit:
+        frame = _read_sample(path)
+        if frame is None or (limit and max(frame["at"], frame["seen_at"]) > limit):
             continue
         # 历史结束任务在每次巡检重复出现，共享未变化的行，原始文件逐次保留。
         if frame["kind"] == "tasks":

@@ -43,6 +43,11 @@ URGENT_HELP = {
 }
 
 
+def _room(snap: dict) -> str:
+    room = str((snap.get("scope") or {}).get("room_id") or "").strip()
+    return "" if room == "0" else room
+
+
 class Sentinel:
     def __init__(self, settings: LiveSettings, engine: Any, store: LiveStore,
                  notify: Callable[[str, List[str]], Any], *, clock: Callable[[], float] = time.time,
@@ -221,35 +226,26 @@ class Sentinel:
         plan = snap["plan"]
         session = self.state["session"]
         scope = snap.get("scope") or {}
-        room = scope.get("room_id")
+        room = _room(snap)
         live = plan["status"] == self.qc.LIVE_STATUS
         if session and "key" not in session:
             session.update({**open_session(self.engine, snap), **session})
-        if session and room and room != "0" and session.get("room") and room != session["room"]:
-            # 房间已经变化，不把新场读数写进旧场，也不拿新场战报通知旧场。
-            self.recorder.publish(None)
-            self._save_report(session, None)
-            self.state["nobid_watch"] = {}
-            self.state["session"] = session = None
+        if session and room and room != session.get("room"):
+            self._seal_previous(session)
+            session = None
         if live and not session:
             self.state["session"] = session = open_session(self.engine, snap)
-        if session:
-            if room and room != "0":
-                session["room"] = room
-            for field, key in (("anchor", "anchor_id"), ("scene", "scene")):
-                if scope.get(key) and not session.get(field):
-                    session[field] = scope[key]
-        try:
-            self.recorder.finish(session)
-        except OSError as exc:
-            self.log(f"复盘采样失败 {type(exc).__name__}")
+            session["room"] = room
+        # 下播时平台会清空房号。仍在播但房号消失时，只做计划级风控，不把读数算给上一个房间。
+        matched = self._accept_snapshot(session, snap)
         if live:
             session["off_since"] = None
             self._stop_loss(snap, ts)
             if self.state["paused_code"]:
                 return
             self._low_budget(snap, ts)
-            self._report(snap, ts)
+            if matched:
+                self._report(snap, ts)
         elif session and str(scope.get("room_status")).lower() != "living" and (
                 plan["status"] == self.qc.OFF_STATUS
                 or str(scope.get("room_status")).lower() in ("off", "finished", "ended", "closed")):
@@ -409,37 +405,85 @@ class Sentinel:
                             f"{max(0.0, left) * 100:.0f}%（已花 ¥{self.qc.fmt(cost)} / ¥{self.qc.fmt(budget)}）。"
                             f"要续量发「加预算 #{number} <金额>」。", ts)
 
+    def _accept_snapshot(self, session, snap):
+        matched = self._matches_room(session, snap)
+        if not matched:
+            self.recorder.publish(None)
+        else:
+            scope = snap.get("scope") or {}
+            for field, key in (("anchor", "anchor_id"), ("scene", "scene")):
+                if scope.get(key) and not session.get(field):
+                    session[field] = scope[key]
+            if _room(snap) and snap.get("snapshot_at") and snap.get("summary_text"):
+                # 重启后换房仍有末次同房摘要，不保存会被覆盖的截图路径。
+                session["last_room_snapshot"] = {k: snap[k] for k in ("scope", "plan", "snapshot_at", "summary_text")}
+        try:
+            self.recorder.finish(session if matched else None)
+        except OSError as exc:
+            self.log(f"复盘采样失败 {type(exc).__name__}")
+        return matched
+
+    def _matches_room(self, session, snap):
+        if not session or not snap or session["plan_id"] != snap["plan"]["id"]:
+            return False
+        room = _room(snap)
+        if room == session.get("room", ""):
+            return True
+        scope = snap.get("scope") or {}
+        return (str(scope.get("room_id")) == "0" and snap["plan"]["status"] == self.qc.OFF_STATUS
+                and str(scope.get("room_status")).lower() != "living")
+
+    def _seal_previous(self, session):
+        self.recorder.publish(None)
+        last = session.pop("last_room_snapshot", None)
+        try:
+            if last and _room(last) and self._matches_room(session, last) and last.get("summary_text"):
+                # 看板的采样时间可能略早于本机首次识别房间的时刻。
+                session["end"] = max(session["first"], stamp(last["snapshot_at"]))
+            else:
+                last = None
+        except (KeyError, TypeError, AttributeError, ValueError):
+            self.log("换房前摘要不完整，只归档本场采样")
+            last = None
+        self._save_report(session, last)
+        self.state["session"] = None
+        self.state["nobid_watch"] = {}
+
+    def _report_snapshot(self, session, *, closing=False):
+        # 收盘复核、生成长图也会触发多张分表采样，读完主计划核对房号后才能写入本场。
+        self.recorder.begin()
+        kwargs = {"closing": True} if closing else {}
+        snap, err = self._call(self.engine.snapshot, fresh=closing, plan_id=session["plan_id"],
+                               scene=session.get("scene"), png="auto", **kwargs)
+        return snap, err, self._accept_snapshot(session, snap)
+
     def _report(self, snap: dict, ts: float) -> None:
         session = self.state["session"]
         interval = float(self.engine.limits["sentinel"]["report_interval_min"]) * 60.0
         last = session["last_report_at"]
         if last is not None and ts - float(last) < interval:
             return
-        shot, err = self._call(self.engine.snapshot, fresh=False, plan_id=snap["plan"]["id"],
-                               scene=snap["plan"].get("scene"), png="auto")
+        shot, err, matched = self._report_snapshot(session)
         if err is not None and err.code in self.qc.URGENT_EXITS:
             self._trip(err.code, ts)
             return
-        data = shot if err is None else snap
+        data = shot if matched else snap
         files = [data["png_path"]] if data.get("png_path") else []
         self.notify(data["summary_text"], files)
         session["last_report_at"] = ts
 
     def _archive(self, session: dict, ts: float) -> None:
-        snap, err = self._call(self.engine.snapshot, fresh=True, plan_id=session["plan_id"],
-                               scene=session.get("scene"), png="auto", closing=True)
+        snap, err, matched = self._report_snapshot(session, closing=True)
         if err is not None:
             if err.code in self.qc.URGENT_EXITS:
                 self._trip(err.code, ts)
             return
-        room = (snap.get("scope") or {}).get("room_id")
-        if room and room != "0" and session.get("room") and room != session["room"]:
-            # 收盘复核期间切换了直播间，旧场只归档自身采样，新一轮再识别当前场次。
-            self.recorder.publish(None)
-            self._save_report(session, None)
-            self.state["session"] = None
-            self.state["nobid_watch"] = {}
-            self._save()
+        if not matched:
+            if _room(snap):
+                self._seal_previous(session)
+                self._save()
+            else:
+                session["off_since"] = None
             return
         room_status = str((snap.get("scope") or {}).get("room_status")).lower()
         if (snap["plan"]["status"] == self.qc.LIVE_STATUS or room_status == "living"
@@ -455,6 +499,7 @@ class Sentinel:
                 return
             self.engine._observe("plan-roi-log", {"rows": []}, args)
         self.recorder.publish(None)
+        session.pop("last_room_snapshot", None)
         saved = self._save_report(session, snap)
         self.state["session"] = None
         self.state["nobid_watch"] = {}
@@ -469,7 +514,10 @@ class Sentinel:
         if any((directory / "versions").glob("*.json")):
             return False
         closed = stamp(self.engine.now())
-        appendix = self._summary_md(session, snap, self.engine.ledger()) if snap else ""
+        if snap and session.get("end"):
+            appendix = f"换房前末次同房快照（{snap['snapshot_at']}，未取得下播终值）\n\n{snap['summary_text']}"
+        else:
+            appendix = self._summary_md(session, snap, self.engine.ledger()) if snap else ""
         try:
             frames = list(read_samples(directory, closed))
             actions, advice = facts(self.engine, self.store, session, closed, frames=frames)

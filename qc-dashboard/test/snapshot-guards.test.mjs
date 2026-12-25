@@ -178,3 +178,38 @@ test('无口令仅监听本机，非本机必须设置口令，多个地址分�
   assert.match(refused.stderr, /只允许本机监听/);
   assert.deepEqual(run('127.0.0.1,192.0.2.1', 'test').stdout.trim().split(/\r?\n/), ['127.0.0.1', '192.0.2.1']);
 });
+
+test('日档日期与完整性同时有效才计入视频日报和 CSV，实时仍能展示缺页状态', async t => {
+  const { base, file } = await fixture(t);
+  const get = path => fetch(base + path, { headers: { 'X-Dashboard-Key': 'fake-view' } });
+  const put = (day, data) => fs.writeFileSync(file('daily/' + day + '.json'), JSON.stringify(data));
+  const ok = { meta: { day: '2026-12-20', complete: true, planId: '1' },
+    videoMain: [{ materialId: '1', title: '有效', cost: 0 }] };
+  put(ok.meta.day, ok);
+  const partial = { meta: { day: '2026-12-21', complete: false, planId: '2' },
+    videoMain: [{ materialId: '2', title: '缺页', cost: 20 }] };
+  put(partial.meta.day, partial);
+  put('2026-12-22', ok);
+  fs.writeFileSync(file('daily/2026-12-23.json'), '{');
+  fs.writeFileSync(file('live.json'), JSON.stringify(partial));
+  for (const scope of ['all', '7d']) {
+    const report = await (await get('/api/videos?scope=' + scope)).json();
+    assert.deepEqual(report.days, [ok.meta.day]);
+    assert.equal(report.daysCount, 1);
+    assert.deepEqual(report.videoMain.map(row => row.cost), [0]);
+  }
+  const csv = await (await get('/api/videos.csv')).text();
+  assert.match(csv, /有效/);
+  assert.doesNotMatch(csv, /缺页/);
+  for (const day of [partial.meta.day, '2026-12-22', '2026-12-23']) {
+    assert.equal((await get('/api/live?day=' + day)).status, 404);
+    assert.equal((await get('/api/videos?scope=' + day)).status, 404);
+    assert.equal((await get('/api/videos.csv?scope=' + day)).status, 404);
+  }
+  const old = { ...ok, meta: { day: '2026-12-18', planId: '1' } };
+  put(old.meta.day, old);
+  assert.equal((await get('/api/live?day=' + old.meta.day)).status, 200);
+  assert.equal((await (await get('/api/videos')).json()).daysCount, 2);
+  assert.equal((await (await get('/api/live')).json()).meta.complete, false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file('daily/' + partial.meta.day + '.json'))), partial);
+});

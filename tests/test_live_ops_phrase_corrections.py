@@ -10,8 +10,11 @@ from test_live_ops_speech import action, arguments, ask, fast, rebuild, rig, roo
 @pytest.mark.parametrize("veto", [
     "别给画面", "别给直播间画面补投", "画面别给", "画面别再给我选这个", "别再给我选这个画面",
     "别再给我选这个直播间画面", "不要给画面补投", "不要给这个直播间画面补投", "画面不要给我补投",
+    "别把画面加投", "别把直播间画面补投", "不是画面", "不该投画面", "取消画面", "不要把画面放量",
+    "把画面取消", "直播间画面不该加投",
 ])
 def test_veto_blocks_both_fast_and_advisor_even_when_model_chooses_live(rig, veto):
+    assert request_kind(veto) == "analysis"
     assert fast(rig, f"放量 100 2 {veto}") is None
     request = veto + "，放量100-1 150-2"
     assert request_kind(request) == "analysis" and spoken(request)[1]
@@ -21,6 +24,7 @@ def test_veto_blocks_both_fast_and_advisor_even_when_model_chooses_live(rig, vet
 
 @pytest.mark.parametrize("request_text", [
     "别投画面，给素材123456放量100-1", "不要给这个画面补投，给视频 123456 放量100元-1小时",
+    "别把画面加投，给素材123456放量100-1", "不是画面，给视频 123456 补投100-1",
 ])
 def test_single_positive_target_is_explicit(request_text):
     assert request_kind(request_text) == "heat_start"

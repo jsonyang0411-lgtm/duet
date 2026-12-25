@@ -1,10 +1,13 @@
 """千川投放复盘。只用脱敏的分批金额、最小平台投影和临时工作区。"""
+import gzip
 import json
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 
 from src.live_ops.recap import analyze, interval, metrics
+from src.live_ops.recap_archive import Recorder, read_samples, session_dir
 from src.live_ops.recap_data import archive_inputs, sample, stamp
 from src.live_ops.recap_report import render
 
@@ -362,3 +365,44 @@ def test_nobid_has_no_target_or_missing_task_gaps():
     assert not report["issues"] and report["target"] is None
     assert list(report["channels"]) == ["主计划自身"]
     assert "放量投放" in render(report) and "目标 ROI" not in render(report)
+
+
+@pytest.fixture
+def recording(tmp_path):
+    session = {"key": "session", "plan_id": "1", "account": "acct"}
+    engine = SimpleNamespace(workspace=tmp_path, account_digest=lambda: "acct")
+    return Recorder(engine, {"session": session}), session_dir(tmp_path, session)
+
+
+@pytest.mark.parametrize("damaged", [
+    b"broken", gzip.compress(b"{}")[:-2], gzip.compress(b"{"), gzip.compress(b"null"),
+    gzip.compress(b'{"kind":"tasks","at":"a","rows":[]}'),
+    gzip.compress(b'{"kind":"tasks","at":"a","seen_at":"a","rows":[{}]}'),
+], ids=["gzip", "truncated", "json", "null", "missing-time", "missing-id"])
+def test_same_second_skips_corrupt_sample_without_overwriting_or_duplicating(recording, damaged, caplog):
+    recorder, directory = recording
+
+    def observe(task_id):
+        recorder.observe("heat-tasks", {"rows": [{"id": task_id}], "complete": True}, ["--id", "1"], AT)
+
+    observe("10")
+    broken, = (directory / "samples").glob("*.json.gz")
+    broken.write_bytes(damaged)
+    observe("11")
+    observe("12")
+    observe("11")
+    assert broken.read_bytes() == damaged
+    assert sorted(f["rows"][0]["id"] for f in read_samples(directory, AT)) == ["11", "12"]
+    assert "跳过损坏的复盘采样" in caplog.text
+
+
+@pytest.mark.parametrize("flag", ["statsMapMissing", "statsMissing"])
+@pytest.mark.parametrize("missing", [True, False])
+def test_roi_log_rejects_missing_statistics(recording, flag, missing):
+    recorder, directory = recording
+    data = {"planId": "1", "listKey": "present", flag: missing,
+            "rows": [{"modifyTs": "1798164000", "beforeRoi2Goal": 5}]}
+    recorder.observe("plan-roi-log", data, ["--id", "1"], AT)
+    log, = read_samples(directory)
+    assert log["complete"] is (not missing)
+    assert [r["before"] for r in log["rows"]] == ([] if missing else [5])

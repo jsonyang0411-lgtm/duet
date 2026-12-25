@@ -188,6 +188,14 @@ def _schema(props: Dict[str, Any], required: Sequence[str] = ()) -> dict:
     return {"type": "object", "properties": props, "required": list(required), "additionalProperties": False}
 
 
+def _single_proposal_request(text: str) -> bool:
+    """多个目标或并列操作各自需要结果，后一个成功不能消除前一个失败。"""
+    _, body = command_target(text)
+    if re.search(r"独立|无关|另外|另一|同时|分别|各自|顺便|并且|还要|以及|一并|一条.*一条|[;、]", body):
+        return False
+    return len(set(re.findall(r"#\s*\d+|(?<!\d)\d{6,24}(?!\d)", body))) <= 1
+
+
 def _category_for_action(action: str, params: Dict[str, Any]) -> str:
     if action == "heat_stop":
         return "止损"
@@ -215,6 +223,7 @@ class Advisor:
         self.selection = None
         self._material = []
         self._failures = {}
+        self._rebuild_failed = False
         self._seen_proposals = {}
         self._tasks = None
         self._kind = "general"
@@ -249,17 +258,28 @@ class Advisor:
         target_fields = {"scene": {"type": "string", "enum": ["overall", "uni"], "description": "overall 乘方，uni 全域"},
                          "plan_id": {"type": "string", "description": "运营指定的千川大计划 ID"}}
 
+        def proposal_action(key):
+            return key[0] if isinstance(key, tuple) else key
+
         def engine_call(fn: Callable[[], Any], proposal="", label="") -> ToolResult:
+            first_general = self._kind == "general" and not self._turn_plan_ids
             try:
                 answer = fn()
                 if proposal:
                     self._failures.pop(proposal, None)
+                    # 首次真正出卡后清掉误选动作的旧错误。同一动作的其他档位和独立任务仍须报错。
+                    if (first_general and self._turn_plan_ids and self._failures
+                            and _single_proposal_request(self._request)):
+                        action = proposal_action(proposal)
+                        self._failures = {k: v for k, v in self._failures.items() if proposal_action(k) == action}
                     if self._kind in ("heat_edit", "heat_bid", "heat_start", "heat_stop", "plan_roi"):
                         self._failures.pop(self._kind, None)
                 return ToolResult(json.dumps(answer, ensure_ascii=False, default=str))
             except Exception as exc:
                 info = trace.failure(exc)
                 if proposal:
+                    if proposal == "rebuild":
+                        self._rebuild_failed = True
                     message = preview_error(exc)
                     options = getattr(exc, "extra", {}).get("candidates", [])
                     if self._pairs and len(options) > 1:
@@ -368,7 +388,7 @@ class Advisor:
                     self._failures["clarify"] = self._clarify
                 raise ToolError(self._clarify)
             # 重建校验失败后仍不能拆成单独新建或关停，但其他已核对的独立编辑不受误调影响。
-            if ("rebuild" in self._failures and action in ("heat_start", "heat_stop")
+            if (self._rebuild_failed and action in ("heat_start", "heat_stop")
                     or self._kind == "rebuild" and action != "rebuild"):
                 if self._turn_plan_ids:
                     raise ToolError("已有重建卡，不能另行拆卡。")
@@ -811,6 +831,7 @@ class Advisor:
         if request and not self._turn_target and ("乘方" in request) != ("全域" in request):
             self._turn_target["scene"] = "overall" if "乘方" in request else "uni"
         self._failures = {}
+        self._rebuild_failed = False
         self._seen_proposals = {}
         self._material = []
         self._materials = []

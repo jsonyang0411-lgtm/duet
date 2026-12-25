@@ -14,7 +14,7 @@
  *   DASHBOARD_PASSWORD 可选。页面登录口令（Cookie 或 X-Dashboard-Key 请求头）
  */
 
-import { canArchive } from './snapshot-integrity.mjs';
+import { canArchive, canReadDaily } from './snapshot-integrity.mjs';
 import { aggregateVideos } from './video-utils.mjs';
 import http from 'node:http';
 import { gunzipSync } from 'node:zlib';
@@ -159,8 +159,18 @@ function listDays() {
     .reverse();
 }
 
+function readDay(day) {
+  const snapshot = readJson(path.join(DAILY_DIR, day + '.json'));
+  return snapshot?.meta?.day === day ? snapshot : null;
+}
+
 function* dailySnapshots(days) {
-  for (const day of days) yield readJson(path.join(DAILY_DIR, day + '.json'));
+  for (const day of days) yield readDay(day);
+}
+
+function missingDay(res) {
+  res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify({ error: '没有该日期的完整快照' }));
 }
 
 function toCsv(scopeLabel, mainList, assistList) {
@@ -350,12 +360,8 @@ async function handleRequest(req, res) {
 
     if (pathname === '/api/live') {
       const day = url.searchParams.get('day');
-      if (day !== null && !listDays().includes(day)) {
-        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: '没有该日期的快照' }));
-        return;
-      }
-      const data = readJson(day ? path.join(DAILY_DIR, day + '.json') : LIVE_PATH);
+      const data = day === null ? readJson(LIVE_PATH) : listDays().includes(day) && readDay(day);
+      if (day !== null && !canReadDaily(data)) return missingDay(res);
       if (data) {
         delete data.recap;
         delete data.recaps;
@@ -382,14 +388,10 @@ async function handleRequest(req, res) {
       const agg = aggregateVideos(dailySnapshots(days), {
         planId: url.searchParams.get('planId'), awemeId: url.searchParams.get('awemeId'),
       });
+      if (scope !== '7d' && scope !== 'all' && !agg.days.length) return missingDay(res);
       if (pathname === '/api/videos') {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify({ days, daysCount: days.length, ...agg }));
-        return;
-      }
-      if (scope !== '7d' && scope !== 'all' && !days.length) {
-        res.writeHead(404);
-        res.end();
+        res.end(JSON.stringify({ daysCount: agg.days.length, ...agg }));
         return;
       }
       const csv = toCsv(scope === 'all' ? '全部场次累计' : scope === '7d' ? '近7天累计' : scope, agg.videoMain, agg.videoAssist);

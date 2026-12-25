@@ -1,3 +1,5 @@
+import { canReadDaily } from './snapshot-integrity.mjs';
+
 export function mergePreviousVideoRows(current, previous, complete) {
   const now = Array.isArray(current) ? current : [];
   if (complete) return now;
@@ -11,6 +13,7 @@ export function mergePreviousVideoRows(current, previous, complete) {
 
 // 每天只读每个计划的最后一份累计值。顶层是选中计划的镜像，旧存档才使用它。
 export function aggregateVideos(snapshots, { planId, awemeId } = {}) {
+  const days = [];
   const plans = new Map();
   const main = new Map(), assist = new Map();
   const fields = ['cost', 'show', 'click', 'watch', 'ord', 'netOrd', 'gmv', 'netGmv'];
@@ -37,11 +40,11 @@ export function aggregateVideos(snapshots, { planId, awemeId } = {}) {
     }
   };
   for (const snap of snapshots) {
-    if (!snap?.meta) continue;
+    if (!canReadDaily(snap)) continue;
+    days.push(snap.meta.day);
     const entries = snap.planSnapshots ? Object.entries(snap.planSnapshots) : [[snap.meta.videoPlanId || snap.meta.planId, snap]];
     for (const [id, part] of entries) {
-      const meta = part?.meta;
-      if (!meta || meta.day !== snap.meta.day || (snap.planSnapshots && meta.planId !== id)) continue;
+      const meta = part.meta;
       if (id && !plans.has(id)) plans.set(id, { id, name: meta.planName, scene: meta.scene, bid: meta.bid,
         awemeId: meta.awemeId, anchorName: meta.anchorName });
       if ((planId && id !== planId) || (awemeId && awemeId !== meta.awemeId)) continue;
@@ -58,5 +61,5 @@ export function aggregateVideos(snapshots, { planId, awemeId } = {}) {
     // 退款率没有可用的原始分母，不对多个比例取平均。
     refundRate: count === 1 ? x.refundRate ?? null : null,
   })).sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1));
-  return { plans: [...plans.values()], videoMain: finalize(main), videoAssist: finalize(assist) };
+  return { days, plans: [...plans.values()], videoMain: finalize(main), videoAssist: finalize(assist) };
 }

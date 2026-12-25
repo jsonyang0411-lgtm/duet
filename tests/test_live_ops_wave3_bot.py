@@ -12,7 +12,7 @@ from test_live_ops_engine import APPROVER, NOBID, PLAN, VIDEO
 from test_live_ops_speech import action, arguments, ask, rebuild, rig
 from test_live_ops_trace_flow import send
 from test_live_ops_v2_sentinel import rig as sentinel_rig
-from test_live_ops_v2_watch import GROUP_REF, rig as watch_rig
+from test_live_ops_v2_watch import _Reply, GROUP_REF, rig as watch_rig
 
 
 @pytest.mark.parametrize("slow", ["deliver", "upload", "sent"])
@@ -147,11 +147,48 @@ def test_rebuild_never_uses_old_value(line, values):
         rebuild_changes(line, {k: v - 1 for k, v in values.items()})
 
 
-def test_wrong_rebuild_call_allows_independent_valid_edit(rig):
-    answer = ask(rig, "这条调整一下", rebuild("#900"), action("heat_edit", task=NOBID, budget=200))
-    assert "已核对" in answer and "Q1" in answer
+@pytest.mark.parametrize("wrong", [rebuild("#900"), action("heat_bid", task="#900", to=42)])
+def test_wrong_proposal_does_not_replace_corrected_edit_or_history(rig, wrong):
+    body = "预算调整为200元，请核实后再审批。"
+    rig.client.replies += [_Reply("", [wrong]), _Reply("", [action("heat_edit", task=NOBID, budget=200)]),
+                           _Reply(body)]
+    answer = rig.advisor.ask("这条调整一下")
+    assert body in answer and "Q1" in answer and "预览未通过" not in answer
+    assert body in str(rig.advisor.history[-1])
     assert [r["action"] for r in rig.store.pending()] == ["heat_edit"]
     assert not rig.fake.executed()
+
+
+def test_corrected_edit_cannot_bypass_failed_rebuild_guard(rig):
+    answer = ask(rig, "这条调整一下", rebuild("#900"), action("heat_edit", task=NOBID, budget=200),
+                 action("heat_start", material="live", budget=100, duration=1))
+    assert "Q1" in answer and "预览未通过" not in answer
+    assert [r["action"] for r in rig.store.pending()] == ["heat_edit"] and not rig.fake.executed()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_independent_stop_failure_remains_visible_with_new_card(rig, reverse):
+    calls = [action("heat_stop", task="#900"), action("heat_start", material="live", budget=100, duration=2)]
+    if reverse:
+        calls.reverse()
+    answer = ask(rig, "关掉旧的，另外加一条独立的画面放量", *calls)
+    assert "已有 Q1" in answer and "预览未通过" in answer
+    assert [r["action"] for r in rig.store.pending()] == ["heat_start"] and not rig.fake.executed()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("request_text", [
+    "将 #900 的出价调到42元，同时将 #1 的预算调到200元",
+    "调一下 #900 出价42元，#1 预算200元",
+    "出价调到42元，同时给另一个加预算到200元",
+])
+def test_failed_bid_is_not_a_tool_correction_for_another_task(rig, request_text, reverse):
+    calls = [action("heat_bid", task="#900", to=42), action("heat_edit", task=NOBID, budget=200)]
+    rig.client.replies += [_Reply("", calls[::-1] if reverse else calls), _Reply("两项都已完成")]
+    answer = rig.advisor.ask(request_text)
+    assert "预览未通过" in answer and "Q1" in answer
+    assert "两项都已完成" not in answer and "两项都已完成" not in str(rig.advisor.history[-1])
+    assert [r["action"] for r in rig.store.pending()] == ["heat_edit"] and not rig.fake.executed()
 
 
 def test_trend_refreshes_scope_and_omits_other_accounts_or_plans(rig):
@@ -212,8 +249,6 @@ def test_unknown_room_does_not_count_as_consecutive_offline(sentinel_rig, monkey
 
 @pytest.mark.parametrize("budgets", [(400, 150), (150, 400)])
 def test_card_and_failed_tier_override_model_claim_in_reply_and_history(rig, budgets):
-    from test_live_ops_v2_watch import _Reply
-
     calls = [action("heat_start", mode="nobid", budget=b, duration=2, videos=[VIDEO]) for b in budgets]
     rig.client.replies += [_Reply("", calls), _Reply("两档均已完成")]
     reply = rig.advisor.ask("帮我处理这批")
