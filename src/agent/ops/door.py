@@ -42,7 +42,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .. import picks as picks_mod
 from .. import settings as settings_mod
-from .. import requirements, sheetseen
+from .. import requirements
 from ..base import Ctx, wrap_untrusted
 from ..kinds import plain, state_name
 from ..proposals import parse_line, read_items
@@ -238,6 +238,8 @@ class ConsoleDoor:
         if op == "redo":
             return f"按你说的改：{job.get('ask', '')[:30]}"
         if op == "picks":
+            if job.get("mode") == "all":
+                return "确认整单全部款色"
             return "确认配对：" + " ".join(f"{n}{letter}" for n, letter in job.get("pairs") or [])
         if op == "decide":
             answer = job.get("answer")
@@ -437,17 +439,21 @@ class ConsoleDoor:
             entry = next((e for e in picks_mod.live(self.state, window, self.clock()) if e["id"] == pid), None)
             if entry is None:
                 return "那张单已经过期，或者换成了新的一张：这次没有照办，刷新看最新的。"
-            words = f"{picks_mod.VERBS[entry['kind']]} " + " ".join(f"{n}{letter}" for n, letter in pairs)
-            parsed = (entry["kind"], pairs)
+            whole = entry["map"].get("mode") == "all"
+            if whole != (job.get("mode") == "all") or (whole and pairs):
+                return "确认方式与对图单不符，未确认任何图，请刷新后重试。"
+            words = f"{picks_mod.VERBS[entry['kind']]} " + ("全对" if whole else " ".join(f"{n}{letter}" for n, letter in pairs))
+            parsed = (entry["kind"], "all" if whole else pairs)
             said, reply, entry = picks_mod.expand(self.state, parsed, words, window=window, now=self.clock(), entry_id=pid)
         if reply:
             return reply
-        sheetseen.confirm(self.settings, picks_mod.confirmed_codes(entry, parsed), now=self.clock(), scope=picks_mod.scope(entry))
+        picks_mod.record_confirmation(self.settings, entry, parsed, self.clock())
         with self._state_lock:
             self._ops_picked.add(pid)
             picks_mod.resolve(self.state, pid)
             self._save()
-        self._operator_turn({"kind": "text", "text": f"{MARK}店主在工作台上点了配对：\n{said}"})
+        selection = {"map": entry["map"], "picks": "all"} if whole else None
+        self._operator_turn({"kind": "text", "text": f"{MARK}店主在工作台上点了配对：\n{said}"}, sample_selection=selection)
         return f"配对交给助手了（{words}）：它照这些编码往下办，要建单、退样会先出确认卡给你批。"
 
     def _ops_decide(self, job: Dict[str, Any]) -> str:

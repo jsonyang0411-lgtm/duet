@@ -106,13 +106,21 @@ class Worker:
         with self.watch._state_lock:
             stats = dict(self.watch.state.get("autonomy", {}).get("stats", {}))
         waiting = len(self.watch.proposals._open_bundles()) if self.watch.proposals else None
-        return briefing.render(self.deals, period, stats, waiting)
+        text = briefing.render(self.deals, period, stats, waiting)
+        if period == "morning":
+            from . import opening
+            row = opening.today(self.watch.settings, self.clock())
+            if row:
+                return opening.summary(row) + "\n" + text
+        return text
 
     def reports(self):
         now = self.clock()
         hhmm = datetime.fromtimestamp(now).strftime("%H:%M")
         period = "evening" if hhmm >= self.cfg["evening_at"] else "morning"
         if self.cfg[period] and hhmm >= self.cfg[period + "_at"]:
+            if period == "morning" and "opening" in getattr(self.watch, "_in_flight_probes", ()):
+                return
             key = period + day(now)
             with self.db:
                 if not self.notice(key, "report"):

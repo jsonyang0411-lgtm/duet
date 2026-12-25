@@ -153,7 +153,8 @@ def test_a_waybill_is_its_couriers_prefix_a_labelled_number_or_a_parameters_valu
 @pytest.mark.parametrize("text", [
     f"电话 {PHONE}", f"运单号 {PHONE}", f"运单号 86{PHONE}", f"手机 +86 {PHONE}", "订单号 2605123456789012",
     "寄样单号：YP2611270000001", "退样单号 TY0000000000088", "共 1234567890123 件", f"abc{WAYBILL}", f"{WAYBILL}0000",
-    "SF12345678901", WAERR, "3057020100044b30490201000204" + "ab" * 20, "pages/detail?orderNo=773123456789012",
+    "SF12345678901", pytest.param(WAERR, id="wechat-fallback-url"),
+    "3057020100044b30490201000204" + "ab" * 20, "pages/detail?orderNo=773123456789012",
     "pages/detail?id=773123456789012", "微信 abcdef_123", "身份证 110101199001011234", "",
     "运单号 SF12345678901", f"运单号 SF{PHONE}", f"运单号 JD{PHONE}", "快递单号 JT13800002222",
 ])
@@ -485,7 +486,7 @@ def test_on_a_waybill_in_the_cards_xml_is_its_line_and_the_fallback_address_is_g
     (card_xml(app="", extra=f'<weappinfo2 no="{WAYBILL2}"/>'), f"[小程序] {TITLE}"),                    # (an attribute)
     (card_xml(title="查快递", kind="5", app="", url=f"https://m.kuaidi100.com/result.jsp?nu={WAYBILL}"),
      f"[链接] 查快递 https://m.kuaidi100.com/result.jsp?nu={WAYBILL}"),                                 # (a link's address)
-], ids=["标题", "描述", "页面路径", "属性", "链接"])
+], ids=["title", "description", "page-path", "attribute", "link-url"])
 def test_on_the_number_in_its_title_description_page_path_or_address_is_its_line(clock, tmp_path, made, xml, head):
     backend = Cards()
     b = bot(clock, tmp_path, made, ocr=Ocr(CARD_WORDS), backend=backend)

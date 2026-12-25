@@ -81,6 +81,7 @@ def rig(monkeypatch):
     gui.GetWindowRect.return_value = (0, 0, 600, 800)
     process = MagicMock(name="win32process")
     process.GetWindowThreadProcessId.side_effect = lambda h: (0, h)
+    monkeypatch.setattr(wc, "_ensure_default_desktop", lambda: None)
     monkeypatch.setattr(wc, "win32gui", gui)
     monkeypatch.setattr(wc, "win32process", process)
     monkeypatch.setattr(wc, "_get_process_name", lambda pid: processes.get(pid, "weixin.exe"))
@@ -90,6 +91,7 @@ def rig(monkeypatch):
     keys, clip = [], []
     monkeypatch.setattr(wc, "send_combo", lambda mod, key: keys.append(("combo", mod, key)))
     monkeypatch.setattr(wc, "press_key", lambda key: keys.append(("key", key)))
+    monkeypatch.setattr(wc.send_target, "read_title", lambda *a: "读书群 (3)")
     monkeypatch.setattr(controller, "_set_clipboard", lambda text, private=False: clip.append((text, private)))
     monkeypatch.setattr(controller, "_validate_hwnd", lambda h: h in windows)
     monkeypatch.setattr(controller, "_foreground_matches", lambda h: desktop.foreground == h)
@@ -324,7 +326,7 @@ def test_a_minimized_own_window_is_restored_and_minimized_again(rig, monkeypatch
     restore.assert_called_once_with(WindowSnapshot(hwnd=OWN, was_visible=True, was_iconic=True), OWN)
 
 
-def test_losing_the_window_before_the_paste_types_nothing_and_retries(rig, monkeypatch):
+def test_losing_the_window_before_the_paste_types_nothing_and_refuses(rig, monkeypatch):
     calls = []
 
     def set_clipboard(text, private=False):
@@ -332,9 +334,8 @@ def test_losing_the_window_before_the_paste_types_nothing_and_retries(rig, monke
         if len(calls) == 1:
             rig.desktop.foreground = ELSEWHERE                 # the user clicked away
     monkeypatch.setattr(rig.controller, "_set_clipboard", set_clipboard)
-    assert rig.controller.send_to_chat("读书群", "你好") is True
-    assert rig.keys == [("combo", CTRL, 0x41), ("combo", CTRL, 0x56), ("key", 0x0D)]  # once
-    rig.controller._log_failure.assert_called_once_with("读书群", "你好", "chat window send failed", OWN)
+    assert isinstance(rig.controller.send_to_chat("读书群", "你好"), wc.SendRefused)
+    assert rig.keys == [] and calls == ["你好"]
 
 
 # ── the main window's input box (SEND_QUIET off, or a chat without a window of its own) ──
@@ -422,7 +423,7 @@ def test_the_text_replaces_what_the_chats_input_box_holds(screen):
     assert keys[after_search:] == [("combo", CTRL, 0x41), ("combo", CTRL, 0x56), ("key", 0x0D)]
 
 
-def test_a_retry_after_the_text_was_pasted_sends_it_once(screen):
+def test_no_retry_when_focus_lost_after_paste(screen):
     rig, pastes, paste = screen.rig, [], screen.paste
 
     def paste_then_lose_the_window(text):
@@ -432,10 +433,9 @@ def test_a_retry_after_the_text_was_pasted_sends_it_once(screen):
             rig.desktop.foreground = ELSEWHERE             # the user clicks into another program
             screen.refuse_activation = 1                   # and WeChat does not come back at once
     screen.paste = paste_then_lose_the_window
-    assert rig.controller.send_to_chat("读书群", "你好") is True
-    assert pastes == ["读书群", "你好", "读书群", "你好"]     # pasted twice, by the two attempts
-    assert screen.sent == [("读书群", "你好")]               # sent once: the retry replaced the first paste
-    rig.controller._log_failure.assert_called_once_with("读书群", "你好", "send failed", MAIN)
+    assert isinstance(rig.controller.send_to_chat("读书群", "你好"), wc.SendRefused)
+    assert pastes == ["读书群", "你好"]
+    assert not screen.sent and rig.keys.count(("key", 0x0D)) == 1  # navigation only
 
 
 def test_a_file_replaces_what_the_chats_input_box_holds_too(screen, tmp_path):
@@ -467,8 +467,8 @@ def test_wait_idle_is_off_by_default_read_from_the_config_and_checked():
 
 @pytest.fixture
 def waiting(rig, monkeypatch):
-    """SEND_WAIT_IDLE on, SEND_QUIET off: the user types until 5 s (the gate on the test's clock), the
-    main window's search as without quiet sending (the group's own window is there, and never used)."""
+    """Wait for the user to pause before searching in the main window."""
+    del rig.windows[OWN]
     controller = WeChatWindowController(quiet=QuietSendSettings(wait_idle=True), desktop=rig.desktop)
     for name in ("_set_clipboard", "_validate_hwnd", "_foreground_matches", "_current_wechat_foreground_hwnd",
                  "_capture_window_state", "_looks_like_blank_window", "_log_failure", "activate"):
@@ -592,12 +592,12 @@ def test_an_empty_clipboard_is_emptied_again(rig):
 def test_a_failed_send_still_gives_everything_back(rig, monkeypatch):
     monkeypatch.setattr(rig.controller, "_foreground_matches", lambda h: False)
     rig.desktop.forward_works = False
-    assert rig.controller.send_to_chat("读书群", "你好") is False
+    assert not rig.controller.send_to_chat("读书群", "你好")
     assert rig.keys == [] and rig.clip == []
     assert rig.desktop.foreground == USER                  # the focus never left
     assert rig.desktop.written == []                       # nothing was written, nothing to put back
     assert rig.controller._session is None
-    assert rig.activate.call_count == 2                    # the Alt fallback, once per attempt
+    assert rig.activate.call_count == 1
 
 
 def test_private_clipboard_text_opts_out_of_the_history(monkeypatch):

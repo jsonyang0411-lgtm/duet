@@ -19,7 +19,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .. import courier, picks, sample_orders, shared_channel, sheetseen
+from .. import cooperation, courier, picks, price_scope, pricecheck, sample_orders, shared_channel, sheetseen
 from .. import proposals as P
 from ..phones import phone_in
 from ..base import WRITE, Ctx, Registry, Tool, ToolError, ToolResult
@@ -266,6 +266,7 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
     if loan is None:
         spec["hats"] = _selected_hats(ctx, spec["hats"])
         sample_orders.complete_batch(ctx, spec)
+        agreement = cooperation.prepare(ctx, creator, spec["hats"])
     rel, sha = _write(ctx, "寄样单", spec)
     service = spec.get("logistics", "ZTO" if loan is not None else "")
     allowed = courier.allowed_codes(settings)
@@ -276,6 +277,7 @@ def _sample(settings, ctx: Ctx, args: dict) -> ToolResult:
     payload = {"spec": rel, "spec_sha256": sha, "command": "create-again" if again else "create", "loan": loan is not None,
                "action": action, "creator": creator}
     if action == sample_orders.SAMPLE:
+        payload.update(agreement)
         payload["sample_spec"] = sample_orders.describe(spec)
         if ctx.sample_selection:
             payload["recognition_only"] = True
@@ -344,24 +346,39 @@ def _platform(settings, ctx: Ctx, args: dict) -> ToolResult:
         if args.get("item_id") not in (None, ""):
             raise ToolError("items_from = named 时不写 item_id：商品按 styles 里的编码或小红书 24 位商品 ID 找。")
     raw = {k: v for k, v in args.items() if v not in (None, "", [])}
+    if name == "dy.channel_goods":
+        prefixes = re.findall(r"(?:标题)?前缀[\s:：用为是改成写]*[「“]?(【[^】\n]+】)", ctx.shared_request or "")
+        if prefixes and raw.get("title_prefix") != prefixes[-1]:
+            raise ToolError("请原样采用指定标题前缀，禁止改写。")
     _known(ctx, raw.get("creator_platform_id"))
     return _file_proposal_platform(settings, ctx, raw)
 
 
 def _file_proposal_platform(settings, ctx: Ctx, raw: dict) -> ToolResult:
     kind = P.PlatformKind(settings)
+    request = {"action": raw}
+    if raw.get("action") in pricecheck.ACTIONS:
+        price_scope.remember(ctx, raw, None)
+        scope = price_scope.for_action(ctx, raw)
+        if scope:
+            request["price_scope"] = scope
     try:
-        pv = P.preview_now(kind, {"action": raw})
+        pv = P.preview_now(kind, request)
     except ToolError as e:                      # (P11: a computer without the platform module is not 「做不了」 to her)
         if str(e) == P.NO_MODULE:
             raise ToolError(P.NO_MODULE + P.NOT_SET_UP + "。") from None
         raise
     if not pv.ok:
         reason = P.refusal(pv)
-        if raw.get("action") in ("xhs.direct_plan", "xhs.coupon_replace") and "三平台核价未通过" in reason:
+        if raw.get("action") in pricecheck.ACTIONS and "买手核价未通过" in reason:
             if not any(s in reason for s in ("限流", "登录", "账号与配置不符")):
-                reason += ("。先查达人档案和关联聊天，按需用 platform_read 的 jst.find、dy.channel_goods 交叉核实。"
-                           "只有新增可信证据才重做预览。缺专属价不能拿公开价代替，禁绕过核价或发送待定手卡。")
+                if pv.payload.get("price_question"):
+                    price_scope.remember(ctx, raw, pv.payload["price_question"])
+                    reason += ("。先查档案和关联聊天。仍缺账号只问店主该买手是否有对应平台账号。"
+                               "店主明确没有时，用原买手重做预览，勿填假号或让店主手工建计划。")
+                else:
+                    reason += ("。先查达人档案和关联聊天，按需用 platform_read 的 jst.find、dy.channel_goods 交叉核实。"
+                               "只有新增可信证据才重做预览。缺专属价不能拿公开价代替，禁绕过核价或发送待定手卡。")
         raise ToolError(reason, untrusted=True)
     payload = dict(pv.payload)
     return ToolResult(ctx.proposals.propose(ctx, kind.name, kind.title(payload), pv.lines, payload, run=pv.run))
@@ -475,7 +492,7 @@ RECEIVER_SCHEMA = {"type": "object", "description": "收件信息，一项都不
                    "additionalProperties": False}
 HATS_SCHEMA = {"type": "array", "minItems": 1, "maxItems": 10, "description": "寄哪几顶：每顶写聚水潭编码；对过图的写 photo。实时店铺商品照 shop_goods 选中结果同时写 item_id、title、sku_id。",
                "items": {"type": "object", "properties": {"code": _str("聚水潭编码"), "photo": _str("工作目录里她的图，比如 图片/1.jpg"),
-                                                          "sku_id": _str("编码对上几个 SKU 时选一个；实时商品必填"),
+                                                          "sku_id": _str("指定店铺规格时填写，实时商品必填。小红书同码仅发货档不同且未指定来源时留空"),
                                                           "item_id": _str("shop_goods 选中商品的 productId"),
                                                           "title": _str("shop_goods 选中商品的完整标题"),
                                                           "reference": {"type": "object", "description": "原商品核对依据，保留原链接、店铺和规格，不凭标题选货",
@@ -490,7 +507,7 @@ SAMPLE_SCHEMA = {
         "creator_platform": _str("她带货的平台：dy 抖音 / xhs 小红书（借样单不写）", enum=["dy", "xhs"]),
         "creator_account": _str("她的抖音号 / 小红书号（不是昵称）；和 creator_uid 二选一"),
         "creator_uid": _str("她的 UID；和 creator_account 二选一"),
-        "shop": _str("商品来源 dy / xhs / tb 或 erp 整单商家编码。不写先用达人平台店，缺款时纯编码整单转 ERP 预览", enum=["dy", "xhs", "tb", "erp"]),
+        "shop": _str("指定商品来源才写 dy / xhs / tb 或 erp。省略时先用达人平台店，纯编码缺款或小红书同码仅发货档不同，自动整单按 ERP 编码预览", enum=["dy", "xhs", "tb", "erp"]),
         "cost_shop": _str("独立归属成本店铺：dy / xhs / tb；config.json 里要配对应聚水潭店铺 ID。不写沿用来源店，ERP 默认达人平台店", enum=["dy", "xhs", "tb"]),
         "hats": HATS_SCHEMA, "receiver": RECEIVER_SCHEMA,
         "logistics": _str("快递代码；一般不写：程序按配置自动选（抖音高销量核心达人顺丰配送、抖音普通达人顺丰速运电商、小红书中通），预览卡上写着选了哪个、为什么。店主点名了快递才写"),
@@ -521,7 +538,7 @@ PLATFORM_SCHEMA = {
         "channel_price": {"type": "number", "description": "仅限本轮店主明示的抖音渠道价，否则省略"},
         "commission_rate": {"type": "number", "minimum": 1, "maximum": 30, "description": "佣金率 %：标准 25；25 以上（最高 30）店主明说了才写；抖音是整数"},
         "extra_item_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 4, "description": "wx.* 同时开的其他商品"},
-        "title_prefix": _str("dy.channel_goods 的标题前缀，像「【某某专属】」"),
+        "title_prefix": _str("达人指定标题前缀必须原样采用，未指定才用【某某专属】。新消息补充前缀或款色，重读后更新未批卡。"),
         "channel_id": _str("dy.campaign_apply：要报大促的渠道品 ID（数字，建渠道品的结果里有）"),
         "sku_ids": {"type": "array", "items": {"type": "string"}, "description": "dy.channel_goods 只做这几个颜色（SKU）；不写就是全部"},
         "items_from": _str("xhs.direct_plan：samples 按未退寄样挑款和补券；named 仅按明确点名的 1–6 款合并", enum=["samples", "named"]),
@@ -561,7 +578,7 @@ def register(registry: Registry, settings) -> None:
          "dy.channel_goods 抖音专属链接（item_id、creator_platform_id、title_prefix，可加 sku_ids；这台电脑设了大促时，建好绑好后同一张卡接着报名）；"
          "dy.campaign_apply 把已有的渠道品补报进这台电脑设的大促（channel_id、creator_platform_id）；"
          "xhs.direct_plan 小红书定向计划 / 口令（creator_platform_id 加 items_from=samples，或 named + styles（款式编码或小红书 24 位商品 ID）合并 1–6 款，或单款 item_id）；"
-         "小红书定向与换券先核同达人三平台到手价，缺报整款直降须单独请店主批准，生效复查再提。xhs.coupon_replace 小红书换券：按现在的价（单品直降期间按活动价）重算她计划里的买手专属券，不对的先结束旧券再建新券（creator_platform_id 写小红书号，可加 item_id 只换一款）；"
+         "小红书定向与换券默认核同达人三平台到手价。店主明确说该买手没有某平台账号，照原参数再预览，程序仅排除已确认无号的平台，仍须手动审批。缺报整款直降须单独请店主批准，生效复查再提。xhs.coupon_replace 小红书换券：按现在的价（单品直降期间按活动价）重算她计划里的买手专属券，不对的先结束旧券再建新券（creator_platform_id 写小红书号，可加 item_id 只换一款）；"
 
          "wx.designated_commission 微信小店专属佣金（item_id、creator_platform_id、commission_rate，可加 extra_item_ids）；"
          "wx.exclusive_price 微信小店专属价（item_id、creator_platform_id，可加 extra_item_ids）。"

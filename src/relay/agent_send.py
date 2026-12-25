@@ -100,7 +100,7 @@ _REF = re.compile(r"[0-9a-fA-F]{%d}" % peek.REF_CHARS)
 _KEYS = {"send_id", "ref", "text", "uploads", "ttl_sec"}
 _UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 _RESERVED_NAMES = frozenset(["CON", "PRN", "AUX", "NUL"] + [f"COM{n}" for n in range(1, 10)] + [f"LPT{n}" for n in range(1, 10)])
-_REFUSALS = ("UNKNOWN_NAME", "GROUP_NO_NAME", "NAMESAKE", "WRONG_CHAT", "NOT_A_GROUP")   # wcdb_backend's SendRefused texts
+_REFUSALS = ("UNKNOWN_NAME", "GROUP_NO_NAME", "NAMESAKE", "WRONG_CHAT", "NOT_A_GROUP", "AMBIGUOUS_NAME", "UNVERIFIED_TITLE")   # wcdb_backend's SendRefused texts
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_sends (
@@ -185,7 +185,7 @@ def _fits(template: str, reason: str) -> bool:
 
 def refusal(result) -> str:
     """Why the backend did not send, for ``error``: its ``SendRefused`` reason as ``CODE: reason`` (the code is the name of
-    the text in wcdb_backend: NAMESAKE, GROUP_NO_NAME, WRONG_CHAT, NOT_A_GROUP, UNKNOWN_NAME), else ``not_sent``."""
+    the text in wcdb_backend listed in _REFUSALS), else ``not_sent``."""
     reason = str(getattr(result, "reason", "") or "").strip()[:400]
     if not reason:
         return "not_sent"
@@ -193,6 +193,10 @@ def refusal(result) -> str:
         from ..wechat import wcdb_backend
     except Exception:                                  # (no backend module here: the reason alone)
         return reason
+    # Retain the old refusal code for older agents. Send only the fixed diagnostic key.
+    for issue, text in wcdb_backend.send_target.PRIVATE_BLOCKS.items():
+        if reason == text:
+            return f"AMBIGUOUS_NAME: {issue}"
     for code in _REFUSALS:
         template = getattr(wcdb_backend, code, None)
         if isinstance(template, str) and _fits(template, reason):

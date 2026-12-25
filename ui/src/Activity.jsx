@@ -1,3 +1,4 @@
+import { post } from './api'
 import { useState } from 'react'
 import { ChartLine as Wave, CheckCircle, Clock, ChatCircleDots, Stack, Lightning, WarningCircle, Check, CaretDown, MagnifyingGlass, Waveform, ArrowUpRight, Radio } from '@phosphor-icons/react'
 import { endpoint, useData, Badge, Empty, Notice, ago, clock } from './common'
@@ -9,6 +10,34 @@ const stages = ['收齐消息','读取档案','分析查证','生成方案','确
 const indices = {settling:0,reading:1,thinking:2,proposing:3,executing:4}
 const filters = [{value:'all',label:'全部'},{value:'slow',label:'偏慢'},{value:'waiting',label:'重试中'},{value:'error',label:'步骤异常'}]
 const duration = n => n == null ? '—' : (n < 1000 ? Math.round(n)+' 毫秒' : +(n/1000).toFixed(3)+' 秒')
+
+const keys = [['dy','抖店 / 百应'],['jst','聚水潭'],['xhs','小红书'],['site','选款站']]
+const verdicts = {ok:'在线',login_expired:'请补登',offline:'离线',unconfigured:'未配置'}
+
+function Opening({data,offline}) {
+  const [started,set] = useState(0)
+  const [error,fail] = useState('')
+  const row = data.opening || {}
+  const pending = started > (row.checked_at || 0) && Date.now()/1000-started < 40
+  const check = async () => {
+    fail('')
+    set(Date.now()/1000)
+    try { await post(endpoint+'opening') }
+    catch (e) { set(0); fail(e.message) }
+  }
+  return <section className="card opening">
+    <div className="flex"><h2>后台登录</h2>
+      <small>最近核实 {row.checked_at?ago(row.checked_at):'暂无'}　商品目录 {row.synced_at?ago(row.synced_at):'未同步'}</small>
+      <button disabled={pending || offline || !data.fresh || data.preview} onClick={check}>{pending?'体检中…':'立即体检'}</button>
+    </div>
+    <div className="lights">{keys.map(([key,label])=>{
+      const value = row.statuses?.[key]
+      const stale = key==='dy' && value==='ok' && row.stale
+      return <span key={key}><i className={stale?'offline':value}/>{label} <small>{stale?'目录过期':verdicts[value] || '未检测'}</small></span>
+    })}</div>
+    <Notice>{error || (started && !pending && started>(row.checked_at || 0) ? '未收到体检结果，请核对助手状态。':'')}</Notice>
+  </section>
+}
 
 function Current({data,offline}) {
   const {active_jobs:jobs,queued,fresh,gateway,manager,stage} = data
@@ -86,6 +115,7 @@ export default function Activity({data,go,offline}) {
     {!offline && (m.error_steps>0 || m.recovered_steps>0 || m.requeues>0) && <div className="stepCounts">
       <span>今日步骤统计</span><span>失败 {m.error_steps ?? 0} 步</span><span>重试成功 {m.recovered_steps ?? 0} 步</span><span>限流重排 {m.requeues ?? 0} 次</span>
     </div>}
+    <Opening data={data} offline={offline}/>
     <Current data={data} offline={offline}/>
     <History/>
   </>

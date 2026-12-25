@@ -319,7 +319,7 @@ def test_the_backend_sends_stickers_through_the_queue(tmp_path):
     b = backend(send_queue="on")
     files = []
     b._send_and_confirm = lambda group, talker, text: True
-    b._window.send_file_to_chat = lambda group, path: files.append(path) or True
+    b._window.send_file_to_chat = lambda group, path, **kw: files.append(path) or True
     b._handle_message("测试群", "room1@chatroom", _message(), lambda msg: join_bubbles(["好", sticker_token("问号")]))
     while b._send_queue.pending():
         b._send_queue.run_once()

@@ -87,11 +87,13 @@ class Window:
         self.typed: list[tuple[str, str]] = []
         self.screenshots: list[str] = []
 
-    def send_file_to_chat(self, name, path):
+    def send_file_to_chat(self, name, path, check=None):
+        assert callable(check)
         self.typed.append((name, f"<文件 {path}>"))
         return True
 
-    def capture_chat_media(self, name):
+    def capture_chat_media(self, name, check=None):
+        assert callable(check)
         self.screenshots.append(name)
         return "shot.png"
 
@@ -345,7 +347,7 @@ def test_a_reply_in_a_chat_whose_name_a_group_has_is_not_typed(gateway, wechat, 
     caplog.set_level(logging.WARNING, logger="src.wechat.wcdb_backend")
     wechat.say(ADMIN, ADMIN, "帮助")
     g.poll()
-    assert g.window.typed == [] and "「管理员」" in caplog.text
+    assert g.window.typed == [] and "duplicate display name" in caplog.text
     del wechat.names[NAMESAKE_GROUP]                      # the control: the same reply without a namesake
     wechat.chats.pop(NAMESAKE_GROUP)
     h = gateway().start()

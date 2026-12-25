@@ -52,6 +52,16 @@ def test_real_handler_with_fake_process(manager, monkeypatch):
                                         heartbeat_at=time.time(), gateway={"last_poll_at": time.time()})))
         page.get_by_text("正在监听微信消息").wait_for()
         page.get_by_text("日常自动中", exact=True).wait_for()
+        with page.expect_response(lambda r: r.url.endswith("/api/agent/opening")):
+            page.get_by_role("button", name="立即体检").click()
+        assert (manager.agent_home / "opening.request").exists()
+        state = dict(statuses=dict(dy="ok", jst="login_expired", xhs="offline", site="unconfigured"),
+                     checked_at=time.time()+1, synced_at=time.time()-1200, stale=False)
+        (manager.agent_home / "opening.json").write_text(json.dumps(state))
+        page.get_by_role("button", name="立即体检").wait_for()
+        bar = page.locator(".opening")
+        assert bar.locator(".lights i").count() == 4
+        assert all(word in bar.inner_text() for word in ("在线", "请补登", "离线", "未配置", "最近核实"))
         page.get_by_role("button", name="本机设置").click()
         page.get_by_text("店主微信私聊发送「关闭日常自动」").wait_for()
         page.get_by_role("button", name="实时运行").click()

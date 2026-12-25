@@ -10,13 +10,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_wechat_support import GROUP, HER, OTHER
+from agent_wechat_support import ADMIN, GROUP, HER, OTHER
 from test_agent_autonomy import AutoDoor, NIGHT, reply
 from test_agent_loop import rep
 from test_agent_p10_races import probes
 from test_agent_p17 import ACCOUNT, FakeReads, NOW, ship
 from test_agent_watch import Door
-from src.agent import courier, critic, memory, proposals, settings, watch
+from src.agent import courier, critic, memory, proposals, requirements as req, settings, watch
+from src.agent.base import ToolResult
 from src.agent.words import CARD_MARK
 
 
@@ -557,13 +558,143 @@ def test_code_and_service_name_must_agree():
 
 
 def test_unread_owner_change_stops_claim():
-    from agent_wechat_support import ADMIN
     with fake_door() as (d, _):
         d.propose()
         d.relay.say(ADMIN, "刚才那款先别寄", who="店主")
         d.w.admin_dirty = True
         got = d.proposals.operator_line("x1", "执行 5001")
         assert "未核实" in got.text and not d.relay.sends_to(HER)
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_operator_reads_own_chat_then_quotes_item_one(changed):
+    with fake_door() as (d, _):
+        d.registry.get("chat_read").run = lambda ctx, args: ToolResult(f"店主（私聊，ref {ADMIN}）", untrusted=True)
+        d.client.replies += [rep("", ("chat_read", {"target": ADMIN})),
+                             rep("", ("propose_wechat_send", {"chat": HER, "text": "很高兴认识你"})), rep("已列")]
+        d.operator_says("给新加的好友起草开场白")
+        session = d.w._operator()
+        assert ADMIN not in session.ctx.input_versions
+        assert req.reading(d.proposals, session.ctx, d.relay.chats[ADMIN]["name"]) is None
+        assert set(json.loads(d.proposals._q("SELECT evidence FROM item_inputs")[0][0])) == {"owner", HER}
+        quote = CARD_MARK + "\n" + d.proposals.card(session.id, session.ctx.turn)
+        assert watch._quoted_card(quote) == 5001 and not d.relay.sends_to(HER)
+        if changed:
+            d.relay.say(HER, "先别发了")
+        d.operator_says("执行 1", quote=quote)
+        assert d.relay.sends_to(HER) == ([] if changed else ["很高兴认识你"]), d.told()
+        assert d.item()["state"] == ("stale" if changed else "done")
+
+
+def test_owner_identity_refresh_and_legacy_card_lock():
+    with fake_door() as (d, _):
+        book = d.proposals
+        assert book._admin_ref == ADMIN
+        d.propose()
+        item = d.item()
+        evidence = {ADMIN: req.capture(book, ADMIN), HER: req.capture(book, HER)}
+        book._q("UPDATE item_inputs SET evidence=?", json.dumps(evidence))
+        d.relay.say(ADMIN, "执行 1", who="店主")
+        assert req.CHANGED in req.check(book, item)  # No owner version: keep the original check.
+        evidence["owner"] = [req.version(book._db, "owner"), None]
+        book._q("UPDATE item_inputs SET evidence=?", json.dumps(evidence))
+        assert not req.check(book, item)
+        assert set(item["checked"]) == {"owner", HER}
+        req.observe(book._db, ADMIN)
+        assert req.locked(book._db, item)
+        req.observe_owner(book._db, {"kind": "text", "text": "先别发"})
+        assert not req.locked(book._db, item)
+        assert req.CHANGED in req.check(book, item)
+        for ref in (OTHER, ""):
+            d.relay.admin_ref = ref
+            d.clock.advance(watch.HEALTH_EVERY_SEC + 1)
+            d.w._admin_check()
+            assert book._admin_ref == d.w.admin_ref == ref
+
+
+def test_filing_strips_raw_owner_without_rebasing_the_turn():
+    with fake_door() as (d, _):
+        ctx = d.w._operator().ctx
+        ctx.input_versions = {"owner": [0, None], ADMIN: [0, None]}
+        req.observe_owner(d.proposals._db, {"kind": "text", "text": "先别发"})
+        d.proposals.propose(ctx, "send", "回复", ["你好"], {"ref": HER, "messages": ["你好"]})
+        saved = json.loads(d.proposals._q("SELECT evidence FROM item_inputs")[0][0])
+        assert set(saved) == {"owner", HER} and saved["owner"] == [0, None]
+        assert req.CHANGED in req.check(d.proposals, d.item())
+
+
+@pytest.mark.parametrize("words,approval,caption,order_ok,send_ok", [
+    ("全对", "批准", "", True, True), ("确认无误", "批准", "", True, True),
+    ("全对，改一下话术", "批准", "", True, False), ("只改回复", "批准", "", True, False),
+    ("全对，改一下话术", "执行 5001", "", True, False),
+    ("全对，改一下话术", "执行 5001", "测试达人", True, False),
+    ("全对，换成蓝色", "批准", "", False, False), ("确认无误，先别发", "批准", "", False, False),
+    ("全对，换成蓝色", "执行 5001", "", False, False),
+    ("全对，换成蓝色", "执行 5001", "小美测试", False, False),
+])
+def test_quoted_photo_reply_then_approval(words, approval, caption, order_ok, send_ok):
+    from test_agent_p12_picks import SAMPLE, picks
+    with fake_door(AutoDoor) as (d, _):
+        d.client.replies += [rep("", ("propose_sample_order", {}))]
+        reply(d, text="这批已安排")
+        d.now_look()
+        d.clock.advance(1)
+        picks.remember(d.w.state, picks.clean_map(SAMPLE), chat_ref=HER, now=d.clock())
+        sheet = d.w.state["pending_picks"][-1]
+        d.client.replies.append(rep("收到"))
+        d.operator_says(words, quote=caption + "对图单 #" + sheet["id"])
+        if words == "全对":
+            assert d.w.state["pending_picks"][-1]["done"]
+        assert not d.order.ran and not d.relay.sends_to(HER)
+        d.operator_says(approval)
+        assert len(d.order.ran) == int(order_ok), d.told()
+        assert d.relay.sends_to(HER) == (["这批已安排"] if send_ok else []), d.told()
+        assert d.item(n=1)["state"] == ("done" if order_ok else "stale")
+        if order_ok:
+            assert d.item(n=2)["state"] == ("done" if send_ok else "stale")
+
+
+def test_photo_exception_rejects_attachments_and_mixed_batches():
+    with fake_door() as (d, _):
+        db = d.proposals._db
+        ack = dict(kind="text", text="全对", quote="对图单 #1234abcd")
+        for extra in (dict(has_image=True), dict(image="x"), dict(files=["x"]), dict(file="x"),
+                      dict(record={}), dict(batch=[ack, dict(kind="text", text="再加一顶")])):
+            old = req.version(db, "owner")
+            req.observe_owner(db, dict(ack, **extra))
+            assert not req.only_wording(db, old, old + 1), extra
+
+
+@pytest.mark.parametrize("case", ["bare", "quoted_image", "other_chat", "non_sheet", "rewrite_then_ack", "standalone"])
+def test_photo_confirmation_scope(case):
+    from test_agent_p12_picks import SAMPLE, picks
+    with fake_door(AutoDoor) as (d, _):
+        if case != "standalone":
+            d.client.replies.append(rep("", ("propose_sample_order", {})))
+        reply(d, text="你好")
+        d.now_look()
+        d.clock.advance(1)
+        if case == "rewrite_then_ack":
+            req.observe_owner(d.proposals._db, {"kind": "text", "text": "改话术"})
+        quote = {}
+        if case == "other_chat":
+            pid = picks.remember(d.w.state, picks.clean_map(SAMPLE), chat_ref=OTHER, now=d.clock())
+            quote = {"quote": "对图单 #" + pid}
+        elif case == "quoted_image":
+            pid = picks.remember(d.w.state, picks.clean_map(SAMPLE), chat_ref=HER, now=d.clock(), sheet="sheet.jpg")
+            assert picks.delivered(d.w.state, {"files": ["sheet.jpg"], "text": pid}, ADMIN, d.clock())
+            d.w.state["pending_picks"][-1]["receipt"]["image_id"] = "9002"
+            quote = {"quote": "[消息]", "quoted_kind": "image", "quoted_server_id": "9002"}
+        elif case == "non_sheet":
+            quote = {"quote": "另一个问题"}
+        d.client.replies.append(rep("收到"))
+        d.operator_says("全对", **quote)
+        assert not d.order.ran and not d.relay.sends_to(HER)
+        if case != "standalone":
+            assert req.CHANGED in req.check(d.proposals, d.item(n=2))  # No automatic release.
+        d.operator_says("批准")
+        assert len(d.order.ran) == int(case in ("bare", "quoted_image", "rewrite_then_ack"))
+        assert d.relay.sends_to(HER) == (["你好"] if case in ("bare", "quoted_image") else [])
 
 
 def test_chat_read_binds_operator_proposal_to_creator_message():

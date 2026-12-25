@@ -5,6 +5,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Optional
 from urllib.parse import unquote
 
 from dotenv import dotenv_values, load_dotenv
@@ -81,7 +82,7 @@ def _resolve_project_root() -> Path:
 PROJECT_ROOT = _resolve_project_root()
 
 
-def find_env_file() -> Path | None:
+def find_env_file() -> Optional[Path]:
     """Find the .env file using a consistent search order.
 
     Order: WEBOT_ENV_FILE override → EXE directory (frozen) → project root → current working directory.
@@ -107,7 +108,7 @@ def find_env_file() -> Path | None:
     return None
 
 
-def find_local_env_file() -> Path | None:
+def find_local_env_file() -> Optional[Path]:
     """Find an optional machine-local env override.
 
     This is useful when the project folder is shared into a VM: common bot
@@ -276,8 +277,7 @@ class BotConfig:
     # One thread sends every message (WCDB backend): a typing pause or the wait for
     # the user to pause (SEND_QUIET) no longer holds a worker thread.
     send_queue: str = "off"
-    # "on" (WCDB backend): after WeChat's search opened a chat, its title is read from the screen (Windows
-    # OCR) and nothing is pasted into another chat the bot knows of (a name inside another one).
+    # Legacy setting retained for compatibility. Windows keyboard sends no longer use title OCR.
     send_verify_chat: str = "on"
     # "on" (WCDB backend, src/wechat/send_confirm.py): a text the window typed is awaited until the poll reads it back
     # from its chat; one that never shows is sent again in the admin's own chat (ADMIN_WXID), told to the admin otherwise.
@@ -1388,7 +1388,7 @@ READ_CHATS_MAX = 50              # CLAUDE_RELAY_READ_CHATS: chat names at most
 READ_CHATS_NAME_CHARS = 40       # ... each at most this long
 
 
-def read_chats_names(raw) -> list[str] | None:
+def read_chats_names(raw) -> Optional[list[str]]:
     """CLAUDE_RELAY_READ_CHATS as written: None = off ("" / "off", or only commas); ``["*"]`` = every chat ("*" /
     "on", any case); else the chat names, each one's runs of white space one space (src/relay/peek.py compares them
     without spaces and case).  Only the format: whether it counts (CLAUDE_RELAY, the edge side) is peek.setting's."""

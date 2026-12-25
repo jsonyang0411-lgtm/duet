@@ -1,9 +1,5 @@
-import sys
 import unittest
-from unittest.mock import MagicMock, call, patch
-
-if sys.platform != "win32":
-    raise unittest.SkipTest("Windows-only HWND controller tests")
+from unittest.mock import call, patch
 
 from src.wechat.window_controller import (
     WeChatWindowController,
@@ -14,9 +10,17 @@ from src.wechat.window_controller import (
 
 
 class WeChatWindowControllerTests(unittest.TestCase):
-    def test_navigate_to_chat_uses_keyboard_only(self):
-        """Navigation should use only keyboard (Ctrl+F, paste, Enter, Tab),
-        no mouse clicks."""
+    def setUp(self):
+        desktop = patch("src.wechat.window_controller._ensure_default_desktop")
+        desktop.start()
+        self.addCleanup(desktop.stop)
+        for name, value in (("find_chat_window", None), ("_capture_window_state", None),
+                            ("_restore_window_state", None)):
+            stub = patch.object(WeChatWindowController, name, return_value=value)
+            stub.start()
+            self.addCleanup(stub.stop)
+
+    def test_navigation_uses_the_original_key_sequence_without_ocr(self):
         controller = WeChatWindowController()
 
         with (
@@ -33,16 +37,8 @@ class WeChatWindowControllerTests(unittest.TestCase):
                 return_value="FG_HWND=12345 title='微信' class='Qt51514QWindowIcon' proc=wechat.exe",
             ),
         ):
-            self.assertTrue(controller.navigate_to_chat(12345, "target group"))
-
-            # Verify keyboard keys were pressed (not mouse clicks)
-            pressed_keys = [
-                call[0][0] for call in press_key.call_args_list
-            ]
-            # Only Enter (no Esc, no Tab)
-            self.assertIn(0x0D, pressed_keys)  # Enter
-            self.assertNotIn(0x1B, pressed_keys)  # Esc must NOT be pressed
-            self.assertNotIn(0x09, pressed_keys)  # Tab must NOT be pressed
+            self.assertEqual(controller.navigate_to_chat(12345, "target group"), 12345)
+            press_key.assert_called_once_with(0x0D)
 
             # Verify Ctrl+F and Ctrl+V combos
             combo_keys = [
@@ -79,7 +75,7 @@ class WeChatWindowControllerTests(unittest.TestCase):
             patch("src.wechat.window_controller.send_combo") as send_combo,
             patch("src.wechat.window_controller.press_key") as press_key,
         ):
-            self.assertFalse(controller.send_message(12345, "hello"))
+            self.assertFalse(controller.send_message(12345, "hello", guard=lambda: None))
             set_clipboard.assert_not_called()
             send_combo.assert_not_called()
             press_key.assert_not_called()
@@ -96,7 +92,7 @@ class WeChatWindowControllerTests(unittest.TestCase):
             patch("src.wechat.window_controller.press_key") as press_key,
             patch.object(controller, "_current_wechat_foreground_hwnd", return_value=None),
         ):
-            self.assertTrue(controller.send_message(12345, "hello"))
+            self.assertTrue(controller.send_message(12345, "hello", guard=lambda: None))
 
             # Ctrl+A, then Ctrl+V: the paste replaces what the input box holds
             # (a retry's earlier paste, an operator's half-typed draft)
@@ -130,7 +126,7 @@ class WeChatWindowControllerTests(unittest.TestCase):
             patch("src.wechat.window_controller.win32gui.EnumWindows", side_effect=enum_windows),
             patch("src.wechat.window_controller._score_window", return_value=small_prompt),
         ):
-            self.assertIsNone(controller.find_hwnd(force=True))
+            self.assertIsNone(controller.find_hwnd(force=True, wake=False))
 
     def test_candidate_size_uses_normal_rect_for_minimized_window(self):
         minimized = WindowCandidate(
@@ -150,27 +146,18 @@ class WeChatWindowControllerTests(unittest.TestCase):
         ):
             self.assertEqual(_candidate_size(minimized), (900, 680))
 
-    def test_send_to_chat_adopts_new_wechat_foreground_hwnd_after_navigation(self):
+    def test_send_to_chat_refuses_changed_hwnd_after_navigation(self):
         controller = WeChatWindowController()
-        states = {"hwnd": 100}
-
-        def navigate(hwnd, _group_name):
-            states["hwnd"] = 200
-            return 200
-
-        def send_message(hwnd, _text):
-            self.assertEqual(hwnd, 200)
-            return True
-
         with (
             patch.object(controller, "find_hwnd", return_value=100),
             patch.object(controller, "activate", return_value=True),
-            patch.object(controller, "navigate_to_chat", side_effect=navigate),
-            patch.object(controller, "send_message", side_effect=send_message),
-            patch.object(controller, "_current_wechat_foreground_hwnd", side_effect=lambda: states["hwnd"]),
-            patch.object(controller, "_log_failure"),
+            patch.object(controller, "_looks_like_blank_window", return_value=False),
+            patch.object(controller, "navigate_to_chat", return_value=200) as navigate,
+            patch.object(controller, "send_message") as send,
         ):
-            self.assertTrue(controller.send_to_chat("target group", "hello", max_retries=1))
+            self.assertFalse(controller.send_to_chat("target group", "hello", max_retries=2))
+            navigate.assert_called_once()
+            send.assert_not_called()
 
     def test_send_to_chat_restores_minimized_window_after_success(self):
         controller = WeChatWindowController()
@@ -180,7 +167,8 @@ class WeChatWindowControllerTests(unittest.TestCase):
             patch.object(controller, "find_hwnd", return_value=100),
             patch.object(controller, "activate", return_value=True),
             patch.object(controller, "_looks_like_blank_window", return_value=False),
-            patch.object(controller, "navigate_to_chat", return_value=True),
+            patch.object(controller, "navigate_to_chat", return_value=100),
+            patch.object(controller, "_guard", return_value=None),
             patch.object(controller, "_adopt_foreground_hwnd", return_value=100),
             patch.object(controller, "send_message", return_value=True),
             patch.object(controller, "_capture_window_state", return_value=snapshot),

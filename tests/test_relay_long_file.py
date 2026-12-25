@@ -102,14 +102,13 @@ def test_old_result_files_are_deleted(tmp_path):
 
 def test_the_wcdb_backend_sends_a_file_into_the_named_chat(tmp_path):
     from src.wechat.wcdb_backend import WcdbBackend
-    backend = WcdbBackend.__new__(WcdbBackend)
-    backend._chat_names, backend._session_names = {"filehelper": "文件传输助手", ME: "我"}, {}
-    import threading
-    backend._window_lock = threading.RLock()
+    backend = WcdbBackend(bot_display_name="演示", groups=["*"])
+    backend._chat_names = {"filehelper": "文件传输助手", ME: "我"}
     backend._window = MagicMock()
     backend._window.send_file_to_chat.return_value = True
     assert backend.send_file(ME, "C:/x/中转结果-1.txt") is True
-    backend._window.send_file_to_chat.assert_called_once_with("我", "C:/x/中转结果-1.txt")
+    call = backend._window.send_file_to_chat.call_args
+    assert call.args == ("我", "C:/x/中转结果-1.txt") and callable(call.kwargs["check"])
     assert not backend.send_file("wxid_unknown", "C:/x/a.txt")                # no name: refused, not typed
     backend._window.send_file_to_chat.assert_called_once()
 
@@ -131,3 +130,24 @@ def test_the_switch_is_checked():
     _validate_config({**base, "claude_relay_long_file": "off"})
     with pytest.raises(RuntimeError, match="CLAUDE_RELAY_LONG_FILE"):
         _validate_config({**base, "claude_relay_long_file": "maybe"})
+
+
+@pytest.mark.parametrize("blocked", ["file", "text"])
+def test_refusal_stops_the_result_without_marking_delivered_or_retrying(tmp_path, blocked):
+    from src.wechat.window_controller import SendRefused
+    refusal = SendRefused("unverified")
+    relay, sent, files = make_relay(tmp_path, file_ok=refusal if blocked == "file" else True)
+    relay._send = lambda chat, text: sent.append(text) or refusal
+    path = tmp_path / "offline.db"
+    relay._store.close()
+    relay._store = RelayStore(path)
+    job = finish(relay, LONG)
+    relay._store.close()
+    relay._store = RelayStore(path)
+    relay._send_failed_at.clear()
+    relay.tick()
+    row = relay._store.get(job)
+    assert row["delivery_refused"] and not row["delivered"]
+    assert not relay._store.undelivered()
+    assert len(files) == 1 and len(sent) == int(blocked == "text")
+    relay._store.close()

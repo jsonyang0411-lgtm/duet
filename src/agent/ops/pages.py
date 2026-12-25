@@ -156,6 +156,7 @@ def card(c: Dict[str, Any], now: float, csrf: str, item_pictures: Dict[int, List
 def picks(entry: Dict[str, Any], now: float, csrf: str, sheet_url: str) -> str:
     m = entry["map"]
     kind = KIND_WORDS.get(m["kind"], "对图单")
+    whole = m.get("mode") == "all"
     who = f" · 达人 {e(m.get('creator'))}" if m.get("creator") else ""
     rows = []
     for number in sorted(m["pictures"], key=int):
@@ -164,19 +165,25 @@ def picks(entry: Dict[str, Any], now: float, csrf: str, sheet_url: str) -> str:
         for letter, choice in letters_of(m, number).items():
             words = " ".join(x for x in (choice.get("code", ""), choice.get("colour", ""), choice.get("name", "")) if x)
             extra = "（已寄样）" if choice.get("sent") else ""
+            if whole:
+                options.append(f'<div class="opt"><b>{e(letter)}</b> {e(words)}{e(extra)}</div>')
+                continue
             flag = "（首选）" if letter == best else ""
             options.append(f'<label class="opt"><input type="radio" name="r{e(number)}" value="{e(letter)}"'
                            f'{" checked" if letter == best else ""}><b>{e(letter)}</b> {e(words)}{e(extra)}{e(flag)}</label>')
-        options.append(f'<label class="opt skip"><input type="radio" name="r{e(number)}" value=""{"" if best else " checked"}>'
-                       '不认（先不写进单子）</label>')
+        if not whole:
+            options.append(f'<label class="opt skip"><input type="radio" name="r{e(number)}" value=""{"" if best else " checked"}>'
+                           '不认（先不写进单子）</label>')
         rows.append(f'<fieldset class="row"><legend>第 {e(number)} 张图 <small>{e(m["pictures"][number])}</small></legend>'
                     + "".join(options) + "</fieldset>")
     sheet = (f'<a href="{e(sheet_url)}" target="_blank" rel="noopener"><img class="sheet" src="{e(sheet_url)}" alt="{e(kind)}"></a>'
              if sheet_url else '<p class="hint">这张单的图找不到了：按下面的编码选。</p>')
+    button = ('<button type="submit" class="primary" name="mode" value="all">确认整单全部款色</button>' if whole else
+              '<button type="submit" class="primary">确认配对</button>')
     return (f'<article class="card picks" id="p{e(entry["id"])}"><h3>{e(kind)}{who} <small>{ago(now - entry["at"])}</small></h3>'
             f'{sheet}<form method="post" action="/ops/picks"><input type="hidden" name="csrf" value="{e(csrf)}">'
             f'<input type="hidden" name="pick" value="{e(entry["id"])}">{"".join(rows)}'
-            '<button type="submit" class="primary">确认配对</button>'
+            f'{button}'
             '<p class="hint">点完交给助手照编码往下办（建单、退样还是先出确认卡给你批）。</p></form></article>')
 
 

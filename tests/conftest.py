@@ -132,3 +132,23 @@ def _project_env_file_is_never_touched(request):
             "so the test works on a temporary file",
             pytrace=False,
         )
+
+
+@pytest.fixture(autouse=True)
+def _loopback_shutdown_poll(request, monkeypatch):
+    """Hundreds of temporary servers otherwise wait up to 0.5s each on shutdown.
+    Only speed up polling of the stop flag, never requests, retries or timeouts.
+    """
+    if not request.node.path.name.startswith("test_agent"):
+        return
+    import socketserver
+
+    serve = socketserver.BaseServer.serve_forever
+
+    def poll(server, poll_interval=0.5):
+        address = server.server_address
+        if isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1"):
+            poll_interval = min(poll_interval, 0.01)
+        return serve(server, poll_interval=poll_interval)
+
+    monkeypatch.setattr(socketserver.BaseServer, "serve_forever", poll)

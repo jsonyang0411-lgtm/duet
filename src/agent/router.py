@@ -25,7 +25,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Sequence
 
-from .base import ToolResult
+from .base import LOCAL, Tool, ToolResult
 from .llm import Reply
 from .settings import router_of
 
@@ -144,21 +144,48 @@ def fast_client(client: Any, settings: Any) -> Any:
     return out
 
 
-class FastRegistry:
-    """The tools of a fast look: the same ones; a call of one of ``DEEP_TOOLS`` escalates the look instead of running."""
+ESCALATE = "escalate_to_deep"
 
-    def __init__(self, registry: Any, deep: Iterable[str] = DEEP_TOOLS) -> None:
+
+class FastRegistry:
+    """Publish a stable subset, but block even hallucinated calls to hidden tools."""
+
+    def __init__(self, registry: Any, deep: Iterable[str] = DEEP_TOOLS, *, prune_tools: bool = True) -> None:
         self._registry, self._deep = registry, frozenset(deep)
         self.escalated, self.why = False, ""
+        self._route = Tool(
+            ESCALATE, "认款对图、寄退样建单、改佣建链、调库、填表手卡、读文件链接或复杂比价纠纷时调用，立即切完整模式重办。",
+            {"type": "object", "properties": {"reason": {"type": "string"}}, "required": ["reason"]},
+            LOCAL, self._escalate, parallel_safe=False) if prune_tools else None
+
+    def tools(self) -> List[Tool]:
+        tools = self._registry.tools()
+        if self._route is None:
+            return tools
+        return [t for t in tools if t.name not in self._deep] + [self._route]
+
+    def get(self, name):
+        if name == ESCALATE and self._route is not None:
+            return self._route
+        return self._registry.get(name)
+
+    def _escalate(self, ctx, args):
+        reason = args.get("reason") if isinstance(args, dict) else ""
+        return self._stop("model:" + (reason[:40] if isinstance(reason, str) else ""))
+
+    def _stop(self, why):
+        if not self.escalated:
+            self.escalated, self.why = True, why
+        return ToolResult(ESCALATE_TEXT, error=True, issue="route")
 
     def call(self, ctx: Any, name: str, args: Any) -> ToolResult:
-        if name in self._deep:
-            if not self.escalated:
-                self.escalated, self.why = True, f"tool:{name}"
-            return ToolResult(ESCALATE_TEXT, error=True, issue="route")
+        if name in self._deep or (self.escalated and self._route is not None):
+            return self._stop(f"tool:{name}")
+        if name == ESCALATE and self._route is not None:
+            return self._escalate(ctx, args)
         return self._registry.call(ctx, name, args)
 
-    def __getattr__(self, name: str) -> Any:            # (tools / get / names: the registry's own)
+    def __getattr__(self, name: str) -> Any:
         return getattr(self._registry, name)
 
 

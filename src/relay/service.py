@@ -164,6 +164,11 @@ def default_files_dir(db: str) -> Path:
             else (Path(db).parent / "claude_relay_files").resolve())
 
 
+def _send_refused(result):
+    """The backend's falsy SendRefused carries a reason. Never log it or import a Windows GUI here."""
+    return not result and bool(getattr(result, "reason", ""))
+
+
 class ClaudeRelay:
     def __init__(self, config, *, store: Optional[RelayStore] = None,
                  send: Optional[Callable[[str, str], bool]] = None,
@@ -522,14 +527,16 @@ class ClaudeRelay:
             text = notice["text"]
             if waited >= NOTIFY_LATE_SEC:
                 text = NOTIFY_LATE_LINE.format(minutes=int(waited // 60)) + "\n" + text
+            refused = False
             error = None                                  # (an exception: logged with its first failed try)
             try:
-                sent = bool(self._send(self._admin_wxid, text))
+                result = self._send(self._admin_wxid, text)
+                sent, refused = bool(result), _send_refused(result)
             except Exception as exc:
                 sent, error = False, exc
             with self._notice_lock:
                 notice["tries"] += 1
-                dropped = not sent and waited >= NOTIFY_KEEP_SEC
+                dropped = refused or (not sent and waited >= NOTIFY_KEEP_SEC)
                 if sent or dropped:
                     self._notices.remove(notice)
                 else:
@@ -1105,7 +1112,14 @@ class ClaudeRelay:
             text = (f"#{ask['job_id']} 要你批准：{ask['detail']}\n"
                     f"回复「同意」或「拒绝」（{format_duration(left)}内不回就算拒绝）")
             try:
-                sent = bool(self._send(ask["chat_id"], text))
+                result = self._send(ask["chat_id"], text)
+                if _send_refused(result):
+                    self._store.settle_ask(ask["id"], "cancelled", now)
+                    with self._asks_changed:
+                        self._asks_changed.notify_all()
+                    logger.warning("CLAUDE_RELAY: approval request %d blocked before send, no retry", ask["id"])
+                    continue
+                sent = bool(result)
             except Exception:
                 logger.exception("CLAUDE_RELAY: approval request %d not sent", ask["id"])
                 sent = False
@@ -1397,7 +1411,11 @@ class ClaudeRelay:
             except Exception:
                 logger.exception("CLAUDE_RELAY: sending the result of #%d failed", job["id"])
                 sent = False
-            if sent:
+            if _send_refused(sent):
+                self._store.mark_refused(job["id"], job["status"])
+                self._send_failed_at.pop(key, None)
+                logger.warning("CLAUDE_RELAY: result of #%d blocked, no retry", job["id"])
+            elif sent:
                 self._store.mark_delivered(job["id"], job["status"])
                 self._send_failed_at.pop(key, None)
             else:
@@ -1460,14 +1478,17 @@ class ClaudeRelay:
         """Send a result: a long one as a file first, when the backend can (else cut short)."""
         body = str(job.get("result_text") or "").strip()
         if self._send_file is None or len(body) <= self._max_chars or job["status"] not in ("done", "failed"):
-            return bool(self._send(job["chat_id"], self.result_message(job)))
+            return self._send(job["chat_id"], self.result_message(job))
         path = self._result_file(job)
         if job["id"] not in self._file_sent:
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 self._prune_files()
                 path.write_text(self._file_text(job), encoding="utf-8-sig")
-                if self._send_file(job["chat_id"], str(path.resolve())):
+                result = self._send_file(job["chat_id"], str(path.resolve()))
+                if _send_refused(result):
+                    return result
+                if result:
                     time.sleep(1.0)
                     self._file_sent.add(job["id"])
                 else:
@@ -1476,7 +1497,7 @@ class ClaudeRelay:
             except Exception:
                 logger.exception("CLAUDE_RELAY: the result file of #%d failed; cutting it short", job["id"])
         file_name = path.name if job["id"] in self._file_sent else ""
-        return bool(self._send(job["chat_id"], self.result_message(job, file_name=file_name)))
+        return self._send(job["chat_id"], self.result_message(job, file_name=file_name))
 
     def _result_file(self, job: dict) -> Path:
         return self._files_dir / f"中转结果-{job['id']}.txt"

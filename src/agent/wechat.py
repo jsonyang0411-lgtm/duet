@@ -8,10 +8,7 @@ or printed and nothing here logs at all: a text, a chat's name or a file's name 
 Every failure is one ``RelayError``: a plain Chinese sentence, the HTTP status (0: the bot could not be reached) and the
 body the bot answered with.  A 429 waits the ``retry_after`` the bot named, once.
 
-The send door's statuses are ``queued | sending | sent | failed | partial | expired | indeterminate``.  An older bot has no
-``partial``: a send that went half way is ``failed`` with an ``error`` that starts ``sent_so_far=1/2;``, read here as
-``partial``.  ``deliver`` adds one word of its own: ``unknown`` (the bot could not be reached while a message was being
-handed over: nobody can say whether it took it).
+An older bot reports partial sends as failed with sent_so_far=1/2. Unknown means the handover was not confirmed.
 """
 
 from __future__ import annotations
@@ -76,9 +73,9 @@ class Relay:
     # ── one request ──
     def _once(self, method: str, path: str, data: Optional[bytes], ctype: str,
               timeout: float) -> Tuple[int, Dict[str, str], bytes]:
-        if path == "/relay/chat-screenshot":
+        if path in ("/relay/chat-screenshot", "/relay/name-group", "/relay/group-info"):
             # Keep this POST inside _once so offline replays block it alongside every other POST.
-            return self._local_capture(data, timeout)
+            return self._local_capture(data, timeout, path)
         req = urllib.request.Request(self.url + path, data=data, method=method)
         req.add_header("Authorization", "Bearer " + self._token)
         if data is not None:
@@ -164,32 +161,40 @@ class Relay:
             raise RelayError(_said(status, body if isinstance(body, dict) else {}), status, body)
         return data, headers.get("content-type", ""), headers.get("x-relay-picture", "")
 
-    def screenshot(self, ref: str) -> bytes:
-        """No redirects, proxy or implicit retry for a read that may foreground a window."""
+    def _window_request(self, path, payload):
+        """No redirects, proxy or implicit retry for a request that may foreground a window."""
         if not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?", self.url):
-            raise RelayError("窗口截图只允许本机回环网关。")
-        status, headers, data = self._once("POST", "/relay/chat-screenshot", json.dumps({"ref": ref}).encode(),
-                                           "application/json", 100)
+            raise RelayError("窗口操作只允许本机回环网关。")
+        status, headers, data = self._once("POST", path, json.dumps(payload).encode(), "application/json", 100)
         if status != 200:
             try:
                 body = json.loads(data)
             except ValueError:
                 body = {}
             raise RelayError(_said(status, body if isinstance(body, dict) else {}), status)
+        return headers, data
+
+    def screenshot(self, ref: str) -> bytes:
+        headers, data = self._window_request("/relay/chat-screenshot", {"ref": ref})
         if (headers.get("content-type") != "image/jpeg" or len(data) > UPLOAD_MAX_BYTES
                 or not data.startswith(b"\xff\xd8\xff") or not data.endswith(b"\xff\xd9")):
             raise RelayError("网关没有返回可读的聊天区图片。")
         return data
 
-    def _local_capture(self, data, timeout):
+    def group_request(self, ref, name=None, members=None):
+        path = "/relay/group-info" if name is None else "/relay/name-group"
+        body = {"ref": ref} if name is None else {"ref": ref, "name": name, "members": members}
+        return json.loads(self._window_request(path, body)[1])
+
+    def _local_capture(self, data, timeout, path):
         conn = http.client.HTTPConnection(urllib.parse.urlsplit(self.url).netloc, timeout=timeout)
         try:
-            conn.request("POST", "/relay/chat-screenshot", data,
+            conn.request("POST", path, data,
                          {"Content-Type": "application/json", "Authorization": "Bearer " + self._token})
             response = conn.getresponse()
             return response.status, {"content-type": response.getheader("Content-Type")}, response.read(UPLOAD_MAX_BYTES + 1)
         except (OSError, ValueError, http.client.HTTPException):
-            raise RelayError("截图网关没有正常应答，本次不再重试。") from None
+            raise RelayError("窗口网关没有正常应答，本次不再重试。") from None
         finally:
             conn.close()
 

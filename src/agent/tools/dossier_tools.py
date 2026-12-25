@@ -11,7 +11,7 @@ only the operator's own session (or the terminal) may touch any chat: a creator'
 wrote in another one.  A chat unlinked in a run is remembered in ``ctx.unlinked`` (it cannot be marked ``ignore`` in the same run).
 
 Search and read answers are our own notes but carry names other people chose (a nickname, a group title): ``untrusted``.
-``Dossiers.merge`` is NOT a tool: only the operator decides that two dossiers are one person (a later operator command).
+The explicit merge command belongs to the operator inbox, never the model.
 """
 
 from __future__ import annotations
@@ -20,12 +20,13 @@ import threading
 import time
 from typing import Any, Optional
 
+from .. import cooperation
 from ..base import LOCAL, READ, Ctx, Registry, Tool, ToolError, ToolResult
 from ..dossier import ACCOUNTS, LABELS, WHO, DossierError, Dossiers, shown, touched
 from .local_tools import one_line
 
 OPS_MAX = 20
-OPS = ("add_fact", "set_state", "add_alias", "link_chat", "unlink_chat", "add_history", "set_note", "done_todo", "verify_uid")
+OPS = ("add_fact", "set_state", "add_alias", "link_chat", "unlink_chat", "add_history", "set_note", "done_todo", "verify_uid", "cooperation")
 OWN = ("operator", "")                       # the operator's own session, the terminal: what only he may write (P11)
 STR = {"type": "string"}
 
@@ -143,6 +144,11 @@ class Tools:
     def _one(self, ctx: Ctx, cid: int, op: Any) -> tuple:
         """One operation, with the tool layer's own rules first: ``confirmed`` is the shop owner's word only, and a look may link or
         unlink only the chat it looks at."""
+        if isinstance(op, dict) and op.get("op") == "cooperation":
+            try:
+                return True, cooperation.remember(self.store, cid, ctx, op)
+            except ToolError as e:
+                return False, str(e)
         if isinstance(op, dict) and op.get("op") in ("link_chat", "unlink_chat"):
             why = self._chat_rule(ctx, op)
             if why:
@@ -179,16 +185,23 @@ def register(registry: Registry, settings) -> None:
         "新接触一位达人、问她要号之前，先看档案里有没有。",
         {"type": "object", "properties": {"text": STR}, "required": ["text"]}, READ, tools.search))
     registry.add(Tool(
-        "dossier_read", "读一位达人的档案：名字和别名、平台号（状态、来源、谁说的、哪天）、连着的聊天和角色、没办完的承诺和待办、最近的记录、要注意的冲突。"
+        "dossier_read", "需合并时请店主私聊明确发「合并档案 #旧编号 到 #保留编号」，不要让他只回合并。读一位达人的档案：名字和别名、平台号（状态、来源、谁说的、哪天）、连着的聊天和角色、没办完的承诺和待办、最近的记录、要注意的冲突。"
         "creator 写 #编号 最稳，也可以写她的名字、别名、号、聊天 ref。UID 只显示最后 4 位（要用就把号交给平台工具，它们自己查 UID）。"
         "档案里已经有的号和资料，不要再问她。「有两个，用之前要问清」的先问店主。",
         {"type": "object", "properties": {"creator": STR}, "required": ["creator"]}, READ, tools.read))
     ops = {"type": "array", "items": {"type": "object", "properties": {
         "op": {"type": "string", "enum": list(OPS)}, "kind": STR, "value": STR, "state": STR, "who": STR, "source": STR, "said_at": STR,
         "alias": STR, "ref": STR, "name": STR, "role": STR, "text": STR, "id": STR, "at": STR,
+        "prior_orders": {"type": "array", "items": STR}, "answer": STR, "mode": {"enum": ["置换", "直播带货"], "type": "string"}, "styles": {"type": "array", "items": STR},
+        "new_round": {"type": "boolean"}, "replace": {"type": "boolean"}, "over": {"type": "boolean"},
         "how": {"type": "string", "enum": ["jst_exact", "operator_confirmed"]}}, "required": ["op"]}}
     registry.add(Tool(
         "dossier_update", "改一位达人的档案（只记在这台电脑上，不用批准）。creator 写已有的档案，new 写新建的她的名字，二选一。ops 是几个小操作：\n"
+        "· cooperation：普通寄样默认直播时跳过此操作，不追问。仅明确谈定才记，先连本聊天，填 mode=置换/直播带货、source 摘录 chat_read 中明确敲定的原话（含合并转发）。"
+        "若是「只能置换么」须加 answer 写紧接着的肯定答复。已有方式就省略 mode。置换每次把新增的核实款号或商家编码写 styles，非图片数。明确要四款以上但款号未齐可另用 over=true 加数量原话。"
+        "本轮此前已有寄样先查 her_orders，核实日期和合作后用 prior_orders 填这次有效单号，不能计入往期直播或未定归属的单。"
+        "她明确重选才用 replace=true 加原话和完整 styles，不动已占款。超限本聊天由程序提议请她自选，别再提回复。"
+        "改方式或清零须店主明确指名，如「#编号 改为直播带货」或「#编号 新一轮置换」（后者 new_round=true），填对应 mode 和 source。\n"
         f"· add_fact：kind ∈ {'/'.join(ACCOUNTS)}（平台号，写完整的）或 receiver_at（收货信息在哪个聊天说的：value 只写省 + 市，source 写聊天名和 ref，"
         "地址细节不记，要用回那个聊天读）/ promise（我们或老板答应她的）/ todo / prefers / note；value；state（heard 聊天里听说 / checked 工具查到 / "
         "confirmed 店主亲口说）；source（哪儿说的：聊天名 + ref、聚水潭、店主说的）；who（她 / 她那边的人 / 老板 / 我们 / 店主）；said_at（可选日期）。\n"

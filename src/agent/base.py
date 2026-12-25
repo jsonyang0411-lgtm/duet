@@ -56,13 +56,19 @@ class ToolResult:
     error: bool = False
     retry_read_sec: int = 0  # local CLI budget, never inferred from chat content
     issue: str = ""  # safe classification only, separate from the model-facing text
+    retry_read_platform: str = ""  # only the fixed platform label in a verified CLI refusal
 
 
 class ReadLimited(Exception):
-    def __init__(self, seconds: int, gateway=False):
+    def __init__(self, seconds: int, gateway=False, platform: str = ""):
         self.gateway = gateway
         self.seconds = seconds
-        self.text = (f"网关聊天读取限频，{seconds} 秒后再读" if gateway else f"平台读取过于频繁，{seconds} 秒后再查")
+        if gateway:
+            self.text = f"网关聊天读取限频，{seconds} 秒后再读"
+        elif platform:
+            self.text = f"{platform}读取过于频繁，{(seconds + 59) // 60} 分钟后再查"
+        else:
+            self.text = f"平台读取过于频繁，{seconds} 秒后再查"
         super().__init__(self.text)
 
 
@@ -117,11 +123,19 @@ class Ctx:
     input_versions: dict = field(default_factory=dict)  # trusted input references for this turn
     revises_send: tuple = ()  # original (bundle, n) from the operator's explicit edit, never from model args
     shared_uids: set = field(default_factory=set)  # current, exact dossier reads only
+    cooperation_chat: str = ""  # current chat reads (including forwarded material), never an owner command
+    exchange_reply: str = ""  # deterministic proposal awaiting normal WRITE checks
+    exchange_filed: bool = False
+    prior_samples: dict = field(default_factory=dict)  # current her_orders evidence by number, no addresses
     shared_request: str = ""  # this operator turn only, never a tool argument
     focus_request: str = field(default="", repr=False)  # 仅本轮目标聊天的对方原话，不能授权执行
+    fresh_price_text: bool = False  # only a fresh, standalone owner text at the WeChat door
+    price_questions: dict = field(default_factory=dict)  # buyers in the preceding operator turn
+    price_reply: dict = field(default_factory=dict)  # owner statement for this turn only
     stock_scan: dict = field(default_factory=dict)  # latest owner inventory scan only
     critic: Dict[str, int] = field(default_factory=dict)      # "<turn>:<lineage>" -> the rework rounds the visual critic handed back (critic.py, P13)
 
+    focus_name: str = ""  # observed chat label, a fallback for platform cards without a verified nickname
     screenshot_reads: set = field(default_factory=set)  # successfully read this turn
     screenshot_calls: int = 0
     screenshots: list = field(default_factory=list)  # private, outside workspace, discarded at turn end

@@ -144,7 +144,7 @@ def test_a_deep_tool_escalates_and_the_fast_client_then_ends_the_conversation_wi
     assert fast.call(ctx, "chat_read", {}).text == "x" and fast.escalated is False
     got = fast.call(ctx, "xlsx_fill", {})
     assert got.error and got.text == router.ESCALATE_TEXT and ran == ["read"] and fast.why == "tool:xlsx_fill"
-    assert [t.name for t in fast.tools()] == ["chat_read", "xlsx_fill"] and fast.get("chat_read") is registry.get("chat_read")
+    assert [t.name for t in fast.tools()] == ["chat_read", "escalate_to_deep"] and fast.get("chat_read") is registry.get("chat_read")
     inner = ScriptClient(rep("unused"))
     client = router.FastClient(inner, fast)
     reply = client.chat("system", [], [], tool_choice="none")

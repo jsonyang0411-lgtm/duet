@@ -299,3 +299,12 @@ aside .delegation{
 @media(prefers-reduced-motion:reduce){
  aside .delegation,.powerTop i::before{transition:none;transform:none}
 }
+
+.opening { padding: 15px 20px; margin: 14px 0 }
+.opening button { padding: 6px 12px; border-radius: 8px; background: #e7f5ee; color: #146444 }
+.lights { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-top: 12px }
+.lights span { display: inline-flex; align-items: center; gap: 7px; font-size: 13px }
+.lights i { width: 8px; height: 8px; border-radius: 50%; background: #9ba4ac }
+.lights i.ok { background: #16975f }
+.lights i.login_expired, .lights i.offline { background: #ce4343 }
+.lights i.unconfigured { background: #bd7918 }

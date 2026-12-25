@@ -686,7 +686,13 @@ def test_a_picture_read_late_is_not_taken_from_the_chat_window(world):
     world.clock.now = t0 + HOUR
     second = world.run()
     shots = []
-    second.backend._capture_media_screenshot = lambda name: shots.append(name) or ""
+
+    def capture(name, *, check):
+        assert callable(check)
+        shots.append(name)
+        return ""
+
+    second.backend._window.capture_chat_media = capture
     second.poll()
     assert shots == [] and text_lines(world.jobs()[-1]) == ["[图片]（一张图片在电脑上没找到（可能还没下载完），没带上）"]
     world.wechat.say(CREATOR, CREATOR, "", world.clock.now, local_type=3)   # read on time: the window may help

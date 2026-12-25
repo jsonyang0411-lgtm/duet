@@ -351,7 +351,13 @@ def _venv_python(path: str) -> str:
     """A venv's Python as the setting writes it (``…/venv/bin/python``): on Windows the venv keeps it in
     ``Scripts\\python.exe`` (``oscompat.venv_python``, the module the worker loaded); as it is elsewhere."""
     oscompat = sys.modules.get("webot_oscompat")
-    return oscompat.venv_python(path) if oscompat is not None else path
+    if oscompat is not None:
+        return oscompat.venv_python(path)
+    # Standalone tools do not load the worker. Match src/prm/oscompat.py exactly,
+    # including its handling of versioned names (python3.12 stays unchanged).
+    if os.name == "nt":
+        return re.sub(r"[\\/]bin[\\/]python3?$", lambda _: "\\Scripts\\python.exe", path)
+    return path
 
 
 def wanted(meta) -> Optional[dict]:

@@ -9,21 +9,26 @@ WCDB native access — reads encrypted database in-process, no external dependen
 Fallback (``OCR_FALLBACK=on``): while the database cannot be opened or read, the open
 chat is read from a screenshot of the WeChat window (src/wechat/ocr); sending is unchanged.
 """
+from __future__ import annotations
+
 import concurrent.futures
 import hashlib
 import json
 import logging
 import os
 import re
+import sqlite3
 import threading
 import time
 import xml.etree.ElementTree as ET
+from contextlib import closing
 from pathlib import Path
 from typing import Optional
 
 from ..edge import profile_links
 from ..edge import text as edge_text
-from . import cards, chat_record
+from . import cards, chat_record, send_target
+from .send_target import AMBIGUOUS_NAME, UNVERIFIED_TITLE, title_verdict
 from .base import AbstractWeChatBackend, MessageCallback
 from .burst import MessageBurstBuffer
 from .wcdb_client import WcdbCallError, WcdbNativeClient
@@ -147,12 +152,9 @@ def _row_id(msg: dict, talker: str) -> str:
 UNKNOWN_NAME = "机器人不知道这个聊天在微信里叫什么，没法在微信里找到它，没有发。请手动发"
 NAMESAKE = ("和另一个聊天同名（都叫「{name}」），机器人没法确定发给谁，没有发：请手动发，"
             "或者在微信里给对方设一个不重复的备注（改好后重启 Windows 上的机器人）")
-# SEND_VERIFY_CHAT: the search opened another chat than the one asked for (read from the screen).
-WRONG_CHAT = ("微信搜索「{name}」打开的是「{title}」，不是要发的聊天，没有发：请手动发，或者给对方设一个"
-              "不和别人重名、也不被别人的名字包含的备注（改好后重启 Windows 上的机器人）")
-VERIFY_LOOKS = 3                 # a title that reads as another chat is read again this often, VERIFY_PAUSE_SEC apart
-VERIFY_PAUSE_SEC = 0.6           # (the screen may not show the opened chat yet)
-VERIFY_OFF_SEC = 600             # the screen could not be read (no OCR language, window too small): not tried for this long
+WRONG_CHAT = "微信搜索「{name}」打开的是「{title}」，不是目标聊天，发前已拦截。请先设唯一备注或手动发"
+VERIFY_LOOKS = 3
+VERIFY_PAUSE_SEC = 0.5
 # 老板拉的群 (src/prm/boss_groups.py): a watched group whose name WeChat does not give (a group nobody named, or one
 # not read yet) is known only by its id, which WeChat's search cannot find.
 GROUP_NO_NAME = ("机器人不知道这个群在微信里叫什么（群还没有群名，或者还没读到），没法在微信里找到它，没有发：请手动发，"
@@ -160,14 +162,9 @@ GROUP_NO_NAME = ("机器人不知道这个群在微信里叫什么（群还没�
 # 读聊天 (``chat_lines``): a voice message whose words the voice pipeline already has is handed on as this mark and the words
 # (and as the line's ``transcript``); the agent reads them as ordinary words, never as a command (src/agent/watch.py).
 VOICE_HEARD_MARK = "[语音转写]"
-# SEND_VERIFY_CHAT, a send to a group: the search opened a private chat the bot knows (one of the session list, one it
-# reads, one of data/private_chat_names.json), its title read with no member count: the group 「小美」 asked for, the
-# contact 「小美美」 opened (title_verdict ``private``).
+# Kept for old gateway receipts.
 NOT_A_GROUP = ("微信搜索「{name}」打开的是「{title}」，不是群（群聊的标题带人数），没有发：请手动发到群里，或者在微信里"
                "给群起一个不和别的聊天重名、也不被别的名字包含的群名（改好后重启 Windows 上的机器人）")
-# A member count cut off at the end of a group's title as OCR reads it (its closing bracket lost, or more:
-# 「小美合作群(3」, 「小美合作群（3」, 「小美合作群(」): a group's title all the same (title_verdict).
-_CUT_COUNT = re.compile(r"\s*[\(（]\s*(?:\d+\s*人?\s*)?$")
 # boss_groups' ``joined_at``: WeChat's own lines (type 10000 / 10002) saying this account came into a group.  The texts
 # (WeChat 4, Chinese): added by someone 「"老板测试"邀请你加入了群聊」 (「，群聊参与人还有：小美」 may follow), made by
 # someone with this account and others 「"老板测试"邀请你和"小美"加入了群聊」, joined by itself 「你加入了群聊」 /
@@ -188,44 +185,6 @@ def _ocr_key(name: str) -> str:
     """A chat name as OCR can read it back: letters, digits and CJK only (OCR does not read emoji or most
     symbols), no case."""
     return "".join(ch for ch in str(name or "") if ch.isalnum()).casefold()
-
-
-def title_verdict(title: str, name: str, others, is_group: bool, private=frozenset()) -> str:
-    """What the chat title read from the screen says about the chat the search opened for ``name``:
-    ``ok`` (it is that chat), ``other`` (it is another chat the bot knows: ``others``, their ``_ocr_key``),
-    ``group`` (a group's title, with its member count, while a private chat was asked for), ``private`` (a group
-    was asked for and the title, with no member count, reads as a private chat the bot knows: ``private``, their
-    ``_ocr_key``), ``unknown`` (nothing read, cut off, misread, a name the bot does not know: no judgement).
-
-    A group asked for (老板拉的群): a group's title shows its member count (「小美合作群 (3)」), and one whose count
-    OCR cut off at the end (「小美合作群(3」, 「小美合作群（3」: ``_CUT_COUNT``) is a group's title as well; it is ``ok``
-    only with a count.  A title without one is refused (``private``) only when it reads as a known private chat,
-    compared as the other verdicts compare (``_ocr_key``: no spaces, no case, what OCR reads; a private chat
-    「小美🌸」 reads as 「小美」, even when that is the group's own name).  Another known chat's title is ``other``; every
-    other title without a count is ``unknown``, sent as before: one the bot does not know (a contact never seen, the
-    group's own name with its count lost, one cut off with an ellipsis).  A private chat asked for: as before
-    (``private`` and a cut-off count play no part)."""
-    from .ocr.reader import clean_group_name
-
-    raw = " ".join(str(title or "").split())
-    if not raw:
-        return "unknown"
-    shown = clean_group_name(raw)
-    counted = shown != raw                           # 「名字 (35)」: a group
-    if is_group and not counted and _CUT_COUNT.search(raw):
-        shown, counted = _CUT_COUNT.sub("", raw), True   # 「名字(3」: its count cut off by OCR, a group's all the same
-    key = _ocr_key(shown)
-    if not key:
-        return "unknown"
-    if key == _ocr_key(name) and (counted or not is_group):
-        return "ok"
-    if is_group and not counted and key in private:
-        return "private"
-    if key in others:
-        return "other"
-    if not is_group and counted:
-        return "group"
-    return "unknown"
 
 
 def _name_key(name: str) -> str:
@@ -779,11 +738,8 @@ class WcdbBackend(AbstractWeChatBackend):
         self._voice: Optional[object] = None
         self._config = config
         self._voice_config = config
-        # SEND_VERIFY_CHAT: the chat title the search opened is read from the screen before anything is pasted
-        # (_open_chat_check).  The reader is made on Windows on first use (tests give one).
-        self._verify_chat = str(getattr(config, "send_verify_chat", "on") or "on") == "on"
+        # Title reader for read-only media capture. Keyboard sends do not use OCR.
         self._title_reader = None
-        self._verify_off_until = 0.0
         self._burst = MessageBurstBuffer(
             enabled=bool(getattr(config, "message_burst_enabled", True)),
             window_sec=float(getattr(config, "message_burst_window_sec", 2.2)),
@@ -959,7 +915,7 @@ class WcdbBackend(AbstractWeChatBackend):
 
     def send_text(self, chat_id: str, content: str) -> bool:
         """Send a text into a chat (the relay's results, PRM's drafts, the WeChat edge's sends): the
-        window types the chat's name into WeChat's search.  A chat whose name cannot lead to it gets a
+        window searches by private alias or full group name.  A chat whose name cannot lead to it gets a
         falsy ``SendRefused`` with the reason, and nothing is typed (``_window_target``)."""
         if not content:
             return False
@@ -1369,6 +1325,12 @@ class WcdbBackend(AbstractWeChatBackend):
         group not yet refreshed by the poll loop is looked up live from WCDB so a send right after
         creation works without waiting for a refresh or restart."""
         name = self._chat_names.get(talker_id)
+        if name and not talker_id.endswith("@chatroom") and not self._chat_is_group.get(talker_id):
+            # A new remark must retire the cached nickname, including after a blocked welcome.
+            live = self._live_display_name(talker_id)
+            if live and live != talker_id and live != name:
+                self._add_talker(live, talker_id, is_group=False)
+                self._session_names[talker_id] = name = live
         if talker_id.endswith("@chatroom") and (not name or name == talker_id) and self._is_watched(talker_id):
             name = self._watched_name(talker_id) or name
         if talker_id.endswith("@chatroom") and self._auto_discover_groups() and not self._is_watched(talker_id):
@@ -1413,15 +1375,8 @@ class WcdbBackend(AbstractWeChatBackend):
                     return other
         return ""
 
-    def _window_target(self, talker: str, name: str = "") -> tuple[str, Optional[SendRefused]]:
-        """The name to type into WeChat's search to reach this chat (a send, a reply, a screenshot),
-        and why not (None: go ahead).  The window finds a chat only by that name and opens the first
-        result (window_controller.navigate_to_chat; WeChat 4 cannot be asked which chat opened), so
-        a name another chat has too could open that one: refused, nothing is typed (``NAMESAKE``: send
-        it by hand, or give her a remark of her own).  ``name``: what to go by when the chat is not
-        known (a message's ``group_name``).  A group known only by its id (WeChat gives it no name:
-        nobody named it, or it is not read yet) is refused too (``GROUP_NO_NAME``): the search would
-        be typed the id."""
+    def _window_target(self, talker: str, name: str = "", *, allow_alias=True) -> tuple[str, Optional[SendRefused]]:
+        """Resolve the current display name. Other window chores cannot disambiguate namesakes."""
         name = self._talker_to_name(talker) or str(name or "").strip()
         if talker.endswith("@chatroom") and (not name or name == talker):
             # (2026-12, the agent's sends go by the chat's own id: a group that got its name after it was read — the
@@ -1435,13 +1390,79 @@ class WcdbBackend(AbstractWeChatBackend):
             refused = SendRefused(GROUP_NO_NAME)
             logger.warning("Not using the WeChat window for %s…: %s", talker[:8], refused.reason)   # (no name in it)
             return name, refused
-        other = self._namesake(talker, name)
-        if other:
-            refused = SendRefused(NAMESAKE.format(name=name))
-            logger.warning("Not using the WeChat window for %s: %s (the other chat: %s)",
-                           _log_id(talker), refused.reason, _log_id(other))
-            return name, refused
+        search, _, _ = self._search_target(talker, name, sending=allow_alias)
+        if search.changed:
+            return name, SendRefused(AMBIGUOUS_NAME)
+        if search.namesake and not (allow_alias and search.alias):
+            logger.warning("Not using the WeChat window: duplicate display name")
+            return name, SendRefused(NAMESAKE.format(name=name))
         return name, None
+
+    def _confirmed_request(self, talker, chats):
+        """Only the exact WeChat ID used for a successful request, still bound to this live private chat."""
+        from .new_friends import is_person_chat
+
+        if (not is_person_chat(talker, self.own_wxid())
+                or not any(c.get("chat") == talker and c.get("kind") == "private" for c in chats or ())):
+            return False
+        path = getattr(self._config, "prm_db", "")
+        if not path or path == ":memory:" or getattr(self._config, "prm_copilot", "off") != "on":
+            return False
+        # One read-only snapshot per part. Never retrieve the raw application fields, cache an
+        # approval, or keep using an association after undo, deactivation or retention cleanup.
+        try:
+            uri = Path(path).resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
+                rows = db.execute("""
+                    SELECT f.candidate, a.at, f.linked_at FROM friend_adds f
+                    JOIN parties p ON p.id=f.party_id AND p.wxid=f.wxid AND p.active=1
+                    JOIN friend_add_attempts a ON a.add_id=f.id AND a.finished_at=f.requested_at
+                    WHERE f.wxid=? AND f.state='linked' AND f.reason='auto_linked'
+                      AND f.source IN ('buyin_card','buyin_text') AND f.link_on_accept=1
+                      AND a.at<=f.requested_at AND f.requested_at<=f.linked_at
+                      AND a.kind='wechat' AND a.reason='ok'
+                      AND EXISTS (SELECT 1 FROM creator_links l WHERE l.party_id=f.party_id
+                                  AND l.platform='dy' AND l.account<>'' AND l.account=f.aweme_id COLLATE NOCASE)
+                    LIMIT 2""", (talker,)).fetchall()
+            if len(rows) != 1:
+                return False
+            raw, started, linked = rows[0]
+            candidate = json.loads(raw)
+            # FriendAdds._judge also calls a matching remark or greeting "sure". Its exact
+            # number-match marker is required. Unknown versions of the marker fail closed.
+            return (isinstance(candidate, dict) and candidate.get("wxid") == talker
+                    and candidate.get("how") == "requested" and candidate.get("level") == "sure"
+                    and int(started) <= candidate.get("at") <= linked
+                    and not candidate.get("tie") and isinstance(candidate.get("auto"), dict)
+                    and candidate["auto"].get("was") == "requested"
+                    and candidate.get("evidence") == ["她给的微信号就是这个新好友的微信号"])
+        except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError, RuntimeError):
+            logger.warning("WeChat private search: request evidence unavailable")
+            return False
+
+    def _search_target(self, talker, name, *, sending=False):
+        """Snapshot all local sources. A partial index cannot establish a unique abbreviated title."""
+        known = {(str(t), str(n)) for names in (self._chat_names, self._session_names, self._listed_private_names())
+                 for t, n in list(names.items()) if n}
+        try:
+            chats = self.recent_chats(limit=0)
+        except Exception:
+            chats = None
+        for row in chats or ():
+            if row.get("name"):
+                known.add((row["chat"], row["name"]))
+        try:
+            contacts = self.with_client(lambda client: client.get_contacts())
+        except Exception:
+            contacts = None
+        group = self._chat_is_group.get(talker, talker.endswith("@chatroom"))
+        complete = chats is not None and bool(contacts)
+        check = (lambda who: self._confirmed_request(who, chats)) if sending else None
+        search = send_target.plan(talker, name, group, known, contacts, confirm_request=check)
+        if group and any(row.get("chat") == talker and row.get("name")
+                         and send_target.key(row["name"]) != send_target.key(name) for row in chats or ()):
+            search = send_target.Search(group, changed=True)
+        return search, {n for t, n in known if t != talker}, complete
 
     # ── OCR fallback ─────────────────────────────────────────────────
 
@@ -1756,6 +1777,8 @@ class WcdbBackend(AbstractWeChatBackend):
             with self._window_lock:
                 started = self._confirm.now()
                 sent = self._send_and_confirm(name, pending.chat, pending.text)
+                if isinstance(sent, SendRefused):
+                    break
                 if sent:
                     self._await_read_back(pending.chat, pending.text, started, sent_at=pending.sent_at, tries=tries)
                     return
@@ -1820,7 +1843,7 @@ class WcdbBackend(AbstractWeChatBackend):
         """The name the window types to reach this chat (``_window_target``, a send's) and why it may not be used
         ("" = it may): 三方群 searches her by that name in WeChat's 「发起群聊」 window, so a name another chat has too
         is refused as a send is."""
-        name, refused = self._window_target(str(talker or ""))
+        name, refused = self._window_target(str(talker or ""), allow_alias=False)
         return name, (str(getattr(refused, "reason", "") or "不能用这个名字") if refused is not None else "")
 
     def group_ids(self) -> Optional[set]:
@@ -2996,7 +3019,7 @@ class WcdbBackend(AbstractWeChatBackend):
         fallback = ""
         if not self._chat_names.get(chat):
             fallback = str((self._display_names([chat]) or {}).get(chat) or "")
-        name, refused = self._window_target(chat, fallback)
+        name, refused = self._window_target(chat, fallback, allow_alias=False)
         if refused is not None:                    # (its words may hold the chat's name: never handed on)
             return "", {"ok": False, "reason": "no_name",
                         "message": "这个聊天在微信里没有能搜到的名字（没有名字，或者和别的聊天重名），没有打开"}
@@ -3006,7 +3029,7 @@ class WcdbBackend(AbstractWeChatBackend):
         """``{"is_group", "others"}`` for a window chore in this chat (chat_chores ``title_match``, real PC 2026-12-04): is
         it a group, and every other chat this account knows by a name (read by this run, the session list, the console's
         list of private chats), as ``(name, is_group)``: a title read with an OCR slip is taken only when none of them
-        reads as well (as the send path's SEND_VERIFY_CHAT compares, ``_open_chat_check``)."""
+        reads as well (as media capture compares, ``_open_chat_check``)."""
         known = [(str(t), str(n or "")) for names in (self._chat_names, getattr(self, "_session_names", None) or {},
                                                         self._listed_private_names())
                  for t, n in list(names.items()) if str(t) != chat]
@@ -3193,6 +3216,15 @@ class WcdbBackend(AbstractWeChatBackend):
         said = ", ".join(f"{n} {kind} in {where}" for (where, kind), n in sorted(counts.items())) or "none"
         return said + (f" (only the first {WRITTEN_SCAN} files looked at)" if looked > WRITTEN_SCAN else "")
 
+
+    def live_group_name(self, chat: str):
+        """None means unreadable. Never treat a cached name or a read failure as an empty name."""
+        names = self._display_names([chat])
+        if names is None:
+            return None
+        if names.get(chat):
+            return self._group_name_now(chat) or None
+        return ""
 
     def name_group(self, chat: str, name: str, *, dry_run: bool = False) -> dict:
         """PRM_GROUP_AUTO_NAME: a group nobody named (WeChat's database gives it no name, read now) named ``name`` in
@@ -4220,14 +4252,11 @@ class WcdbBackend(AbstractWeChatBackend):
     def _screenshot_of(self, group_name: str, talker: str) -> str:
         """A picture message's ``_capture_media_screenshot``: the chat window's screenshot, or "" when
         the chat's name could open another chat (the picture would be someone else's)."""
-        name, refused = self._window_target(talker, group_name)
+        name, refused = self._window_target(talker, group_name, allow_alias=False)
         if refused is not None:
             return ""
-        check = self._check_kwargs(talker, name)
-        if check:                                  # SEND_VERIFY_CHAT: not another chat's picture either
-            with self._window_lock:
-                return self._window.capture_chat_media(name, **check)
-        return self._capture_media_screenshot(name)
+        with self._window_lock:
+            return self._window.capture_chat_media(name, check=self._open_chat_check(talker, name))
 
     def _capture_media_screenshot(self, group_name: str) -> str:
         """The relay's screenshot of a picture it cannot find on disk, serialized with
@@ -4235,84 +4264,57 @@ class WcdbBackend(AbstractWeChatBackend):
         with self._window_lock:
             return self._window.capture_chat_media(group_name)
 
-    # ── SEND_VERIFY_CHAT: which chat did the search open? ─────────────
+    # ── Keyboard sends and read-only media capture ─────────────────────
 
     def _check_kwargs(self, talker: str, name: str) -> dict:
-        """``{"check": …}`` for a window operation in this chat when the open chat is checked, else {}."""
-        check = self._open_chat_check(talker, name)
-        return {"check": check} if check is not None else {}
-
-    def _read_title(self, hwnd: int) -> str:
-        """The chat title in WeChat's main window, read by OCR ("" when none is read)."""
-        if getattr(self, "_title_reader", None) is None:
-            from .ocr.reader import read_rows
-            from .ocr.win_ocr import WindowsOcrEngine
-            engine = WindowsOcrEngine(window=self._window)
-            self._title_reader = lambda h: read_rows(engine.capture(h))["title"]
-        return str(self._title_reader(hwnd) or "")
-
-    def _open_chat_check(self, talker: str, name: str):
-        """``check(hwnd)`` for the window (SEND_VERIFY_CHAT=on): the search opens its first result, which may
-        be another chat (a name inside another's: 「Amy」 and 「Amy陈」 / 「Amy粉丝群」; one the bot does not
-        read).  After the search the chat title is read from the screen (OCR) and compared:
-
-        - the chat asked for: go ahead;
-        - another chat the bot knows of (read, in the session list, in the console's list), or a group's
-          title while a private chat was asked for: read again (VERIFY_LOOKS, the screen may lag), then a
-          ``SendRefused`` (``WRONG_CHAT``): nothing is pasted;
-        - a group asked for (老板拉的群) and a title without a member count that reads as a private chat the bot
-          knows (read, in the session list, in the console's list: their names as ``title_verdict`` compares them;
-          the group's own name too, when a private chat's reads the same): read again the same way, then a
-          ``SendRefused`` (``NOT_A_GROUP``): nothing is pasted;
-        - nothing readable, cut off, a name it does not know (for a group: also its own name or a contact's
-          without a count, and a count OCR cut off: 「小美合作群(3」): go ahead, as without the check.
-
-        A refusal is logged with the chat id's first 8 characters and the verdict only (the reason, with the
-        names, goes back to the caller).  A screen that cannot be read at all (no OCR language, a window too
-        small) is not tried again for VERIFY_OFF_SEC.  None (no check) when off, or with no way to read the
-        screen (not Windows)."""
-        if not getattr(self, "_verify_chat", True):
-            return None
-        if getattr(self, "_title_reader", None) is None and os.name != "nt":
-            return None
-        target = _ocr_key(name)
-        known = [(str(t), n) for names in (self._chat_names, self._session_names, self._listed_private_names())
-                 for t, n in list(names.items()) if t != talker]
-        others = {_ocr_key(n) for _, n in known} - {target, ""}
-        is_group = self._chat_is_group.get(talker, str(talker).endswith("@chatroom"))
-        # (a group asked for: the private chats known, by their names as OCR reads them, the group's own name kept)
-        private = ({_ocr_key(n) for t, n in known
-                    if not t.endswith("@chatroom") and not self._chat_is_group.get(t)} - {""}) if is_group else set()
+        """Resolve each part under the window lock. No title or search-panel OCR."""
+        search, _, _ = self._search_target(talker, name, sending=True)
+        if search.issue:
+            logger.warning("WeChat private search blocked: reason=%s", search.issue)
 
         def check(hwnd):
-            if time.monotonic() < getattr(self, "_verify_off_until", 0.0):
-                return None
-            title, verdict = "", "unknown"
+            if search.blocked or (search.group and self._chat_names.get(talker, name) != name):
+                return SendRefused(search.refusal)
+            return None
+
+        check.search = search
+        return {"check": check}
+
+    def _read_title(self, hwnd: int) -> str:
+        if self._title_reader is not None:
+            return self._title_reader(hwnd)
+        return send_target.read_title(hwnd, hwnd in self._window._chat_windows)
+
+    def _open_chat_check(self, talker: str, name: str):
+        """A screenshot must still prove the requested title before returning any pixels."""
+        search, others, complete = self._search_target(talker, name)
+
+        def check(hwnd):
+            if search.changed or search.namesake:
+                return SendRefused(AMBIGUOUS_NAME)
             for look in range(VERIFY_LOOKS):
                 try:
                     title = self._read_title(hwnd)
-                except Exception as e:
-                    self._verify_off_until = time.monotonic() + VERIFY_OFF_SEC
-                    logger.warning("SEND_VERIFY_CHAT: the chat title could not be read (%s); sends go on without "
-                                   "the check for %d minutes", e, VERIFY_OFF_SEC // 60)
+                    verdict = title_verdict(title, name, others, search.group)
+                    if verdict == "ok" and not complete:
+                        from .chat_chores import split_count
+                        if send_target.key(split_count(title)[0]) != send_target.key(name):
+                            verdict = "other"
+                except Exception:
+                    verdict = "unknown"
+                if verdict == "ok":
                     return None
-                verdict = title_verdict(title, name, others, is_group, private)
-                if verdict not in ("other", "group", "private"):
-                    break
+                if verdict != "unknown":
+                    shown = " ".join(title.split())[:40]
+                    if search.alias and search.alias.casefold() in send_target.key(title).casefold():
+                        shown = "非目标聊天"
+                    logger.warning("Not capturing %s…: WRONG_CHAT", talker[:8])
+                    return SendRefused(WRONG_CHAT.format(name=name, title=shown))
                 if look + 1 < VERIFY_LOOKS:
                     time.sleep(VERIFY_PAUSE_SEC)
-            if verdict == "ok":
-                logger.info("SEND_VERIFY_CHAT: the open chat is %r, as asked", name)
-                return None
-            if verdict == "unknown":
-                logger.info("SEND_VERIFY_CHAT: the open chat could not be confirmed (read %r); sent as before",
-                            title[:30])
-                return None
-            reason = NOT_A_GROUP if verdict == "private" else WRONG_CHAT
-            refused = SendRefused(reason.format(name=name, title=" ".join(title.split())[:40]))
-            logger.warning("Not sending to %s…: SEND_VERIFY_CHAT read the open chat's title as %r (%s); nothing is "
-                           "pasted", talker[:8], verdict, "NOT_A_GROUP" if verdict == "private" else "WRONG_CHAT")
-            return refused
+            logger.warning("Not capturing %s…: UNVERIFIED_TITLE", talker[:8])
+            return SendRefused(UNVERIFIED_TITLE)
+
         return check
 
     # ── Voice recognition helpers ────────────────────────────────────
@@ -4725,7 +4727,6 @@ class WcdbBackend(AbstractWeChatBackend):
         Returns True if the keyboard send action completed successfully.
         No confirmation polling — the window controller already retries
         on failure, and polling WCDB adds 3s of latency for marginal gain.
-        With SEND_VERIFY_CHAT a chat the search opened that is positively
-        another one is not pasted into (a falsy ``SendRefused``).
+        Use a fresh local search key for every send.
         """
         return self._window.send_to_chat(group_name, content, **self._check_kwargs(talker, group_name))

@@ -41,12 +41,18 @@ def handle(h, s):
             if length < 0 or length > 16384 or h.headers.get_content_type() != "application/json":
                 raise Problem("请使用本机页面提交设置")
             values = json.loads(h.rfile.read(length) or b"{}")
-            if key not in ("start", "stop", "restart", "settings", "upgrade/check") or query:
+            if key not in ("start", "stop", "restart", "settings", "upgrade/check", "opening") or query:
                 return h._method_not_allowed()
             if not isinstance(values, dict) or (key != "settings" and values):
                 raise Problem("操作参数不正确")
             if key == "settings":
                 result = s.save(values)
+            elif key == "opening":
+                if not views.live(s)["fresh"]:
+                    raise Problem("请先启动助手")
+                flag = s.agent_home / "opening.request"
+                flag.touch(exist_ok=True)
+                result = {"pending": True}
             elif key == "upgrade/check":
                 result = views.upgrade(s)
             else:

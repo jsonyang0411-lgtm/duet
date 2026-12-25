@@ -781,8 +781,8 @@ def test_the_transport_and_the_dry_run_on_the_system_python_39(docs, tmp_path):
 
 
 def test_online_sheet_obeys_platform_read_limit(tool, sheet, docs, capsys):
-    for _ in range(30):
-        tool.note_read()
+    for _ in range(tool.READS_PER_10MIN):
+        tool.note_read(platform="doc")
     code, out = run(tool, capsys, "doc", "info", URL)
     assert code == tool.tdocs.EXIT_REFUSED and "平台读取过于频繁" in out
     assert not docs.requests

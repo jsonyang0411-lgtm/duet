@@ -11,7 +11,7 @@ python -X utf8 C:/webot-win-worker/tools/assistant/assist.py doctor --offline
 python -X utf8 C:/webot-win-worker/tools/assistant/assist.py template sample
 ```
 
-- `doctor --offline` 跳过平台登录检查、腾讯文档联网核验和灰图试跑，仍会尝试访问机器人中继并读取聊天列表。成功只能说明工具能运行，目标编码和颜色仍要核对。
+- `doctor --offline` 跳过平台登录检查、腾讯文档联网核验和对图单试跑（一张灰图），仍会尝试访问机器人中继并读取聊天列表。成功只能说明工具能运行，目标编码和颜色仍要核对。
 - 默认从 `~/.claude-relay` 或 `CLAUDE_RELAY_HOME` 读 `config.json` 和 `assistant.json`。核对平台工具、`prm_workspace`、`bot_db` 和数据库标识。只有 `doctor` 接受 `--config`。
 - 下表只列 `assist.py` 后的参数。完整参数见 [命令定义](assist.py)。查询可能联网、保存图片或更新本地目录。不要把真实单据、聊天、收件资料和密钥放进仓库。
 
@@ -41,11 +41,13 @@ python -X utf8 C:/webot-win-worker/tools/assistant/assist.py template sample
 | `shop-goods 编码 --by item-code --platform all` | 实时查聚水潭店铺商品。选定后带 `--platform`、`--shop`、`--product` 查该店的 SKU。 |
 | `cut 图 左,上,右,下 [--grid 列x行]` | 在 `图片/` 中剪图，坐标按 0–1 比例填写。拼图先拆成单件。 |
 | `match 图 … [--json]` | 查本地图库。用 `--priority 编码` 优先看指定款，`--creator 账号` 还会查聚水潭寄样记录。 |
-| `sheet 图=编码 …` | 把原图和编码对应的商品图放在一起核对。本地简版不能替代建单预览的对图检查。 |
+| `sheet 图=编码 …` | 默认每图只认首选。明确要寄图中全部款色才用 `--mode all`。认款后建单仍需审批。 |
 
 - 同款多色看 SKU 单品图，共图多码按已确认尺码选。缺图、候选接近、索引过旧或颜色不符时交给人工。详见[对图规则](workfolder/rules/对图.md)。
 - 达人身份用 `creator_platform` 和 `creator_account` 或 `creator_uid`。商品来源 `shop` 和归属成本店 `cost_shop` 分开核对。实时选中的每件填写 `code`、`item_id`、`title`、`sku_id`，全单同一来源店。
 - 整单用商家编码时可选 `shop=erp`，每件填 `code`、`qty` 和可选 `photo`，成本店默认取达人平台店。省略 `shop` 且只按编码选货时，目录缺款才会整单转 ERP 核验。规格不明或登录失败先处理原因。
+
+- 小红书同商品同编码仅发货时效不同，未指定来源且整单只填编码时按 ERP 预览。仓库缺码或明细不全时暂停。
 
 ## 从预览到建单
 
@@ -78,7 +80,7 @@ python -X utf8 C:/webot-win-worker/tools/assistant/assist.py preview 寄样单/�
 
 ## 排障
 
-- 本机微信聊天读取只占网关分钟额度。平台命令及腾讯在线表的只读和演练共用 `reads_per_10min`。
+- 本机微信聊天读取只占网关分钟额度。平台和腾讯文档各自按 10 分钟计数，`reads_per_10min` 默认 150 次。聚水潭跨店查询计入聚水潭。
 - 平台退出码 76、77、79 分别检查限流或验证码、登录、子账号。锁忙时先读提示，区分未开始与结果不明。
 - 图库乱码检查子进程的 `PYTHONUTF8=1`。单模型索引用 `hat_refresh.py --index 图库目录 --status --check-code 编码` 核对。双模型只读 `.webot-v2/current` 指向的已校验版本，勿混用构建命令。同步及回退见 [Windows 手册](../../docs/windows-worker.md)。
 - 数据库标识与业务目录不匹配时，核对 `bot_db` 和 `.prm_db` 对应关系，不要删标识或清台账。

@@ -4,6 +4,8 @@ Native WCDB database client — direct DLL calls, no external HTTP bridge.
 Loads wcdb_api.dll via ctypes, applies one-byte DRM patch, and provides
 the same data access as a dedicated HTTP bridge but entirely in-process.
 """
+from __future__ import annotations
+
 import ctypes as ct
 from ctypes import wintypes
 import hashlib

@@ -124,11 +124,54 @@ def test_desktop_bundle_requires_chat_vision_without_agent_business_code():
                "src.web.agent_api", "src.web.agent_views", "src.web.agent_creators",
                "src.web.desktop_window_test", "tools.desktop_preview", "src.relay.http",
                "src.relay.agent_events", "src.relay.peek", "src.chat_vision", "src.wechat.wcdb_backend",
+               "src.relay.group_naming", "src.wechat.chat_chores",
                "src.wechat.cards", "src.wechat.chat_screenshot", "src.wechat.ocr.win_ocr",
                "src.prm.card_waybill", "src.agent.watch_instance", "src.agent.heartbeat_io",
                "src.agent.creator_fields", "src.agent.phones"}
     assert check_modules(modules | {"src", "src.agent"}) == modules
     with pytest.raises(ValueError, match="src.wechat.chat_screenshot"):
         check_modules(modules - {"src.wechat.chat_screenshot"})
+    with pytest.raises(ValueError, match="src.relay.group_naming"):
+        check_modules(modules - {"src.relay.group_naming"})
+    with pytest.raises(ValueError, match="src.agent.opening"):
+        check_modules(modules | {"src.agent.opening"})
     with pytest.raises(ValueError, match="src.agent.tools.wechat_tools"):
         check_modules(modules | {"src.agent.tools.wechat_tools"})
+
+
+def test_desktop_status_imports_only_shared_agent_modules():
+    code = """
+import sys
+import src.web.agent_api, src.relay.http, src.relay.group_naming
+shared = {'src.agent.watch_instance', 'src.agent.heartbeat_io', 'src.agent.creator_fields', 'src.agent.phones'}
+assert {m for m in sys.modules if m.startswith('src.agent.')} <= shared
+"""
+    subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT, timeout=15, check=True)
+
+
+@pytest.mark.parametrize("origin, fresh, body, expected", [
+    ("http://127.0.0.1:8787", True, b"{}", 200),
+    ("http://127.0.0.1:8787", False, b"{}", 409),
+    ("http://127.0.0.1:8787", True, b'{"url":"fake"}', 409),
+    ("https://other.invalid", True, b"{}", 403),
+])
+def test_desktop_check_only_signals_local_watcher(tmp_path, monkeypatch, origin, fresh, body, expected):
+    from email.message import Message
+    from io import BytesIO
+    from src.web import agent_api
+
+    headers, responses = Message(), []
+    headers["Host"] = "127.0.0.1:8787"
+    headers["Origin"] = origin
+    headers["Content-Type"] = "application/json"
+    headers["Content-Length"] = str(len(body))
+    addr = ("127.0.0.1", 8787)
+    h = SimpleNamespace(server=SimpleNamespace(server_address=addr), client_address=addr, headers=headers,
+                        path="/api/agent/opening", command="POST", rfile=BytesIO(body), wfile=BytesIO(),
+                        _forbid_cross_origin=lambda: responses.append(403), send_response=responses.append,
+                        send_header=lambda *a: None, end_headers=lambda: None)
+    monkeypatch.setattr(agent_api.views, "live", lambda s: dict(fresh=fresh))
+    agent_api.handle(h, SimpleNamespace(agent_home=tmp_path))
+    assert responses == [expected]
+    assert (tmp_path / "opening.request").exists() == (expected == 200)
+    assert not (tmp_path / "opening.json").exists()

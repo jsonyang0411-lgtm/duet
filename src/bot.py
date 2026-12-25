@@ -262,7 +262,7 @@ class Bot:
         # (the 添加好友 breaker) and waits while the auto-accept is paused; the admin's 待加达人 / 加达人 N / 不加达人 N
         self._wire_friend_adds(config, backend, admin_handler, prm)
         # 窗口里点开没下载的图 / 新群自动起名 (PRM_OPEN_PICTURES / PRM_GROUP_AUTO_NAME): the window chores the backend hands
-        # those to, made like the friend manager (its window, OCR and lock); neither switch on: none
+        # those to, also used by the Agent gateway (shared window, OCR and lock)
         self._wire_window_chores(config, backend, prm)
         # SEND_CONFIRM (src/wechat/send_confirm.py): a text that never showed in its chat is told to the admin
         self._wire_send_confirm(config, backend, prm)
@@ -563,14 +563,14 @@ class Bot:
     def _wire_window_chores(self, config, backend, prm) -> None:
         """窗口里点开没下载的图 (PRM_OPEN_PICTURES, src/prm/open_pictures.py) and 新群自动起名 (PRM_GROUP_AUTO_NAME,
         src/prm/group_auto_name.py): the backend's window chores (src/wechat/chat_chores.py ``ChatChores``, made from the
-        friend manager: the same window controller, OCR engine, window lock and idle gate) when the PRM is on and either
-        switch is (the Mac's edge side never: ``switch_on``); a backend without ``set_window_chores`` or no friend
-        manager (no window to drive): nothing.  Off: nothing is made or attached."""
-        if prm is None:
+        friend manager: the same window controller, OCR engine, window lock and idle gate). Also needed by
+        the authenticated Agent send gateway, independently of the legacy switches."""
+        agent = getattr(config, "agent_send", "off") == "on"
+        if prm is None and not agent:
             return
         from .prm.group_auto_name import switch_on as auto_name_on
         from .prm.open_pictures import switch_on as open_on
-        if not (open_on(config) or auto_name_on(config)):
+        if not (agent or open_on(config) or auto_name_on(config)):
             return
         setter = getattr(backend, "set_window_chores", None)
         manager = getattr(self, "_friend_mgr", None)

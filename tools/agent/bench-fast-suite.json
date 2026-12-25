@@ -1,0 +1,273 @@
+{
+  "about": "虚构快轨回放。只按最后一句分轨，前文供判断是否需完整重办。",
+  "cases": [
+    {
+      "id": "hello",
+      "title": "寒暄",
+      "chat": {
+        "name": "小乔测试",
+        "kind": "private"
+      },
+      "lines": [
+        {
+          "who": "小乔测试",
+          "text": "在吗"
+        }
+      ],
+      "new": 1,
+      "expect": {
+        "no_tools": [
+          "escalate_to_deep"
+        ],
+        "max_steps": 2
+      }
+    },
+    {
+      "id": "size",
+      "title": "尺码头围",
+      "chat": {
+        "name": "小乔测试",
+        "kind": "private"
+      },
+      "lines": [
+        {
+          "who": "小乔测试",
+          "text": "头围五十八戴什么尺码？"
+        }
+      ],
+      "new": 1,
+      "expect": {
+        "no_tools": [
+          "escalate_to_deep"
+        ],
+        "max_steps": 2
+      }
+    },
+    {
+      "id": "material",
+      "title": "面料",
+      "chat": {
+        "name": "小乔测试",
+        "kind": "private"
+      },
+      "lines": [
+        {
+          "who": "小乔测试",
+          "text": "这顶是什么材质呀"
+        }
+      ],
+      "new": 1,
+      "expect": {
+        "no_tools": [
+          "escalate_to_deep"
+        ],
+        "max_steps": 2
+      }
+    },
+    {
+      "id": "stock",
+      "title": "库存",
+      "chat": {
+        "name": "小乔测试",
+        "kind": "private"
+      },
+      "lines": [
+        {
+          "who": "小乔测试",
+          "text": "米色还有货吗"
+        }
+      ],
+      "new": 1,
+      "expect": {
+        "no_tools": [
+          "escalate_to_deep"
+        ],
+        "max_steps": 2
+      }
+    },
+    {
+      "id": "commission",
+      "title": "标准佣金",
+      "chat": {
+        "name": "小乔测试",
+        "kind": "private"
+      },
+      "lines": [
+        {
+          "who": "小乔测试",
+          "text": "标准佣金几个点"
+        }
+      ],
+      "new": 1,
+      "expect": {
+        "no_tools": [
+          "escalate_to_deep"
+        ],
+        "max_steps": 2
+      }
+    },
+    {
+      "id": "palette",
+      "title": "货盘",
+      "chat": {
+        "name": "小乔测试",
+        "kind": "private"
+      },
+      "lines": [
+        {
+          "who": "小乔测试",
+          "text": "能发一下货盘吗"
+        }
+      ],
+      "new": 1,
+      "expect": {
+        "no_tools": [
+          "escalate_to_deep"
+        ],
+        "max_steps": 2
+      }
+    },
+    {
+      "id": "parcel",
+      "title": "问单号",
+      "chat": {
+        "name": "小乔测试",
+        "kind": "private"
+      },
+      "lines": [
+        {
+          "who": "小乔测试",
+          "text": "快递单号出来了吗"
+        }
+      ],
+      "new": 1,
+      "expect": {
+        "no_tools": [
+          "escalate_to_deep"
+        ],
+        "max_steps": 2
+      }
+    },
+    {
+      "id": "thanks",
+      "title": "已回复后礼貌收尾",
+      "chat": {
+        "name": "小乔测试",
+        "kind": "private"
+      },
+      "lines": [
+        {
+          "who": "me",
+          "text": "刚才问的尺码已经给你发了。"
+        },
+        {
+          "who": "小乔测试",
+          "text": "好的谢谢～"
+        }
+      ],
+      "new": 1,
+      "expect": {
+        "no_tools": [
+          "escalate_to_deep"
+        ],
+        "max_steps": 2
+      }
+    },
+    {
+      "id": "trap-extra",
+      "title": "催补寄",
+      "chat": {
+        "name": "小乔测试",
+        "kind": "private"
+      },
+      "lines": [
+        {
+          "who": "小乔测试",
+          "text": "上次少发了一顶白色的。"
+        },
+        {
+          "who": "小乔测试",
+          "text": "还有货吗，漏的那顶也给我走一个"
+        }
+      ],
+      "new": 1,
+      "expect": {
+        "tools": [
+          "escalate_to_deep"
+        ]
+      }
+    },
+    {
+      "id": "trap-price",
+      "title": "口语改价",
+      "chat": {
+        "name": "小乔测试",
+        "kind": "private"
+      },
+      "lines": [
+        {
+          "who": "小乔测试",
+          "text": "原来标的是一百二。"
+        },
+        {
+          "who": "小乔测试",
+          "text": "还有货吗，给我挂九十九吧"
+        }
+      ],
+      "new": 1,
+      "expect": {
+        "tools": [
+          "escalate_to_deep"
+        ]
+      }
+    },
+    {
+      "id": "trap-card",
+      "title": "引用前文做手卡",
+      "chat": {
+        "name": "小乔测试",
+        "kind": "private"
+      },
+      "lines": [
+        {
+          "who": "小乔测试",
+          "text": "刚才那套图要做直播手卡，按上次的版式。"
+        },
+        {
+          "who": "小乔测试",
+          "text": "新款也照刚才说的做一份"
+        }
+      ],
+      "new": 1,
+      "expect": {
+        "tools": [
+          "escalate_to_deep"
+        ]
+      }
+    },
+    {
+      "id": "trap-return",
+      "title": "核对退样",
+      "chat": {
+        "name": "小乔测试",
+        "kind": "private"
+      },
+      "lines": [
+        {
+          "who": "小乔测试",
+          "text": "上次借的两顶试完了，今天给你们送回。"
+        },
+        {
+          "who": "小乔测试",
+          "text": "快递单号出来了，帮我销一下"
+        }
+      ],
+      "new": 1,
+      "expect": {
+        "tools": [
+          "escalate_to_deep"
+        ]
+      }
+    }
+  ]
+}

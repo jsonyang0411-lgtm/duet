@@ -3,6 +3,8 @@
 These reduce duplication across WeChat backend implementations.
 """
 
+from __future__ import annotations
+
 import logging
 from typing import Any
 

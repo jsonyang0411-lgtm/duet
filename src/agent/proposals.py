@@ -225,6 +225,30 @@ class Step:
     lines: List[str]
     note: str
     state: str = ""            # the item's state after this step ("" when it did not get as far as the executor)
+    target_refused: bool = False
+
+
+def is_dy_channel(it):
+    a = it["payload"].get("action")
+    return isinstance(a, dict) and a.get("action") == "dy.channel_goods"
+
+
+def commission_for(other, it):
+    a = other["payload"].get("action")
+    return (isinstance(a, dict) and a.get("action") == "dy.designated_commission"
+            and all(a.get(k) and str(a[k]) == str(it["payload"]["action"].get(k))
+                    for k in ("item_id", "creator_platform_id")))
+
+
+def execution_order(items):
+    """Only move a prerequisite forward. Never add an unselected item or change an approval number."""
+    ordered = []
+    for it in sorted(items, key=lambda row: row["kind"] != "wechat.name_group"):
+        if is_dy_channel(it):
+            ordered.extend(o for o in items if commission_for(o, it) and o not in ordered)
+        if it not in ordered:
+            ordered.append(it)
+    return ordered
 
 
 class Proposals:
@@ -233,6 +257,9 @@ class Proposals:
         self._now = clock
         self.kinds = kinds if kinds is not None else {k.name: k for k in (
             PlatformKind(settings), StockKind(settings), OrderKind(settings), DocKind(settings), SendKind(settings), DeckKind(settings))}
+        if kinds is None:
+            from .group_naming import GroupName
+            self.kinds[GroupName.name] = GroupName(settings, self)
         self._mutex = threading.RLock()
         path = Path(settings.db_file)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -250,6 +277,7 @@ class Proposals:
         self._db.execute("PRAGMA synchronous = FULL")          # the key and 'executing' must be on disk before the call
         self._db.executescript(SCHEMA + req.SCHEMA + sample_orders.SCHEMA)
         self._relay = None
+        self._admin_ref = ""
         self._paused = self._recovery_pending
         self._seed_bundle_numbers()
         self._recover()
@@ -360,10 +388,23 @@ class Proposals:
         if kind == "send" and (getattr(ctx, "new_friend", False) or
                                any(is_huopan(f["path"]) for f in payload.get("files") or [])):
             payload = dict(payload, auto_ok=False, owner_review=True)
-        if self._relay and ref and ref not in evidence:
+        admin = self._admin_ref
+        if admin and (admin in evidence or ref == admin):
+            evidence.pop(admin, None)
+            if "owner" not in evidence:
+                with self._mutex:
+                    evidence["owner"] = [req.version(self._db, "owner"), None]
+        if self._relay and ref and ref != admin and ref not in evidence:
             evidence[ref] = req.capture(self, ref)
+        action = payload.get("action") if kind == "platform" else None
+        if isinstance(action, dict) and action.get("action") == "dy.channel_goods" and self._relay:
+            if not req.prefix_check(self, evidence, action):
+                raise ToolError("前缀与聊天要求不符，请重读并原样采用达人指定标题前缀。")
         k = self.kinds[kind]
         ids = k.ids(payload)
+        if (isinstance(action, dict) and action.get("action") in ("dy.channel_goods", "dy.designated_commission")
+                and getattr(ctx, "focus_name", "") and ctx.focus in evidence):
+            payload = dict(payload, source_chat=safe(ctx.focus_name, ids))
         keep = own_phones(self.settings) if kind == "send" else ()     # (P8.6: the shop's own public numbers stay whole on a send's card)
         shown = [safe(x, ids, keep) for x in lines]
         now = self._now()
@@ -375,7 +416,7 @@ class Proposals:
                     if friend_followup.catalogue(payload):
                         if ref != ctx.focus or payload.get("chat_kind") != "private":
                             raise ToolError("新好友货盘只能提议给当前私聊。")
-                        blocked = ctx.friend_hold or friend_followup.prior(self._db, ref)
+                        blocked = ctx.friend_hold or friend_followup.prior(self._db, ref, payload.get("name"))
                         if blocked:
                             raise ToolError(blocked + "，请勿重复发送。")
                         payload = dict(payload, friend_catalogue=True)
@@ -405,6 +446,8 @@ class Proposals:
                     raise ToolError(f"这一轮已经列了 {MAX_ITEMS} 项确认卡，不能再多：先让店主处理（执行 / 取消）这些，下一轮再提议。")
                 revised = (self._revised_sends(payload.get("ref"), bundle, now)
                            if kind == "send" and getattr(ctx, "by", "") == "operator" and not payload.get("deliver_at") else [])
+                if isinstance(action, dict) and action.get("action") in ("dy.channel_goods", "dy.designated_commission"):
+                    req.replace_platform(self, bundle, action, evidence, operator=getattr(ctx, "by", "") == "operator")
                 inserted = self._db.execute(
                     "INSERT INTO items (bundle, n, kind, title, lines, payload, run, images, digest, targets, state,"
                     " previewed_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?)",
@@ -559,8 +602,9 @@ class Proposals:
         through ``plain`` (a newline or control character in it shows as 「⏎」), so no value can start a line of its own
         or look like the card's last line."""
         items = self._items(bundle)
-        short = clean_cards(self.settings) and not full
-        words = HEADER_SHORT if compact_cards(self.settings) and not full else HEADER_WORDS
+        grouped = clean.decisions(items) if compact_cards(self.settings) and not full else {}
+        short = (clean_cards(self.settings) or len(grouped) > 1) and not full
+        words = HEADER_SHORT if compact_cards(self.settings) else HEADER_WORDS
         version = f"；版本 {req.stamp(items)}" if self._relay else ""
         out = [f"确认卡 #{bundle}（{len(items)} 项；{words}{version}）"]
         if short:
@@ -568,6 +612,12 @@ class Proposals:
             out = [clean.header(bundle, items, subject)]
         seen_notes = set()
         for it in items:
+            if it["n"] in grouped:
+                rows = grouped[it["n"]]
+                if not short and rows:
+                    rows = [f"{it['n']}. {clean.subject_of(items)} · {rows[0]}", *("   " + line for line in rows[1:])]
+                out.extend(rows)
+                continue
             if not short:
                 out.append(f"{it['n']}. {plain(it['title'])}{STATE_WORDS.get(it['state'], '')}")
             lines = []
@@ -617,7 +667,7 @@ class Proposals:
             return Handled(f"没有 #{number} 这张确认卡，什么都没动。", f"{said}，没有这张确认卡，什么都没执行。")
         every = self._items(number)
         if verb == "看":
-            return Handled(f"{CARD_MARK}\n{self._render(number, full=clean_cards(self.settings))}", f"{said}，看了确认卡，什么都没执行。")        # (the card as code lists it: marked as such)
+            return Handled(f"{CARD_MARK}\n{self._render(number, full=compact_cards(self.settings))}", f"{said}，看了确认卡，什么都没执行。")        # (the card as code lists it: marked as such)
         if self._paused():
             return Handled("收件状态待核对，暂停操作。", "暂停操作")
         chosen, bad = self._pick(number, every, items, said, compact=verb != "已处理")
@@ -690,6 +740,12 @@ class Proposals:
         return Handled(tell, f"{said}，他核对过 #{number} 第 {n} 项，同样的事可以再提议了。")
 
     def _blocked(self, item: dict, automatic=None) -> str:
+        if automatic is not None and item["kind"] == "platform" and item["payload"].get("price_scope"):
+            return "本次按店主确认的实际平台核价，请店主核对范围和券后手动审批"
+        if is_dy_channel(item):
+            for other in self._items(item["bundle"]):
+                if commission_for(other, item) and other["state"] != "done":
+                    return f"请先完成并核验第 {other['n']} 项佣金，再执行渠道品"
         why = sample_orders.blocked(self, item, MAX_AGE_SEC, daily_reply=type(automatic) is DailyApproval)
         if why:
             return why
@@ -731,6 +787,7 @@ class Proposals:
                 return Handled(tell, f"{said}，{tell}")
         skipped = [it for it in chosen if it["state"] != "proposed"]
         todo = [it for it in chosen if it["state"] == "proposed"]
+        todo = execution_order(todo)
         if not todo:
             tell = f"#{number} 上没有还能执行的项（做过的、取消的、作废的都不再执行）。"
             return Handled(tell, f"{said}，{tell}")
@@ -761,6 +818,8 @@ class Proposals:
                 if behind is not None:
                     waits.append((row, behind))
                     continue
+                row["explicit"] = automatic is None
+                row["selected"] = [t["id"] for t in todo]
                 step = self._do_item(row, say, automatic)
                 steps.append(step)
                 if step.ok:
@@ -840,7 +899,8 @@ class Proposals:
                 text.append(f"  第 {it['n']} 项 {plain(it['title'])}：到平台后台看一眼，有了就回「已处理 {number} 的 {it['n']}」{then}。")
             note.append(f"待核对的是第 {'、'.join(str(it['n']) for it in unsure)} 项：等运营到平台核对，不要再提同样的事。")
         # A changed preview needs to be shown in full before another approval.
-        if clean_cards(self.settings) and not any("预览变了" in s.lines[0] for s in steps):
+        compact_dy = compact_cards(self.settings) and len(steps) > 1 and any(is_dy_channel(it) for it in todo)
+        if (clean_cards(self.settings) or compact_dy) and not any("预览变了" in s.lines[0] for s in steps):
             text = [clean.receipt(number, steps, todo, skipped, waits, left, unsure, partial)]
         return Handled("\n".join(text), " ".join(note), tuple(s.state for s in steps))
 
@@ -1012,8 +1072,14 @@ class Proposals:
             self._set(iid, "state = 'executing'", state="unknown", result=note, record=out.record)
             return Step(n, title, False, [note], note, "unknown")
         self._set(iid, "state IN ('executing', 'unknown')", state=out.state, result=out.result, record=out.record)
+        if item["kind"] == "wechat.name_group" and out.state != "done":
+            for draft in self._items(item["bundle"]):
+                if (draft["kind"] == "send" and draft["payload"]["ref"] == item["payload"]["ref"]
+                        and not draft["payload"].get("deliver_at") and draft["id"] in item.get("selected", ())):
+                    self._set(draft["id"], "state='proposed'", record={"wait_name": True})
         if out.state == "done" and item["kind"] == "send" and not (item.get("payload") or {}).get("deliver_at"):
             ref = str((item.get("payload") or {}).get("ref") or "")
             if ref:
                 self.stale_sends(ref, f"已由 #{item['bundle']} 发出更新的回复", before_bundle=item["bundle"])
-        return Step(n, title, out.state == "done", out.lines or [out.result], out.note, out.state)
+        return Step(n, title, out.state == "done", out.lines or [out.result], out.note, out.state,
+                    target_refused=bool(out.record and out.record.get("target_refused")))

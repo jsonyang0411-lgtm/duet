@@ -10,7 +10,7 @@ own-message hook ``on_own_message``, ``boss_groups.attach(backend, stored=the me
 ``prm.start()``; then the backend's start: its chats resolved, what they show primed as seen).  The scan PRM's sender
 thread runs once a minute is called directly, and so is the sender thread's round (``tick``); the Mac takes the prm jobs
 and finishes them through the relay as the worker does.  WeChat's window is a fake: the search opens the chat of the
-name typed (SEND_VERIFY_CHAT reads its title, a group's with its member count), and what is sent there shows up as this
+group name or private alias typed, and what is sent there shows up as this
 account's line in the database, as WeChat writes it.
 
 Every name and id is made up: the boss is 老板测试, the creator 小美.
@@ -61,7 +61,7 @@ GROUPS = pytest.mark.parametrize("groups", [("*",), (NOTICE_NAME,)], ids=["WECHA
 
 class Window:
     """WeChat's window as the backend drives it (window_controller ``send_to_chat``): the search for a name opens the
-    chat of that name, SEND_VERIFY_CHAT's ``check`` reads its title (``title``: a group's shows its member count), the
+    chat of that name or the contact's private alias. The
     text goes out and WeChat shows it as this account's line in that chat.  ``typed``: (name searched, text)."""
 
     def __init__(self, db, clock):
@@ -79,16 +79,13 @@ class Window:
         if refused is not None:
             return refused
         self.typed.append((name, text))
-        chat = self._chat(name)
+        if check.search.group:
+            chat = self._chat(name)
+        else:
+            chat = {"demo_creator": HER, "demo_admin": ADMIN}[check.search.alias]
         if chat is not None:
             self.db.line(chat, ME_SENDER, text, self.clock.now)
         return True
-
-    def title(self, hwnd):
-        chat = self._chat(self.opened)
-        if chat is not None and chat.endswith("@chatroom"):
-            return f"{self.opened} ({len(self.db.members.get(chat, []))})"
-        return self.opened
 
     def find_hwnd(self, *args, **kwargs):
         return None
@@ -156,7 +153,8 @@ class Run:
                                              store=world.messages, config=config)
         backend._client = world.db
         backend._window = world.window
-        backend._title_reader = world.window.title             # (SEND_VERIFY_CHAT reads the open chat's title)
+        world.db.get_contacts = lambda: [{"username": HER, "alias": "demo_creator"},
+                                         {"username": ADMIN, "alias": "demo_admin"}]
         # Bot._start_claude_relay
         self.relay = ClaudeRelay(config, store=world.relay_store, clock=world.clock, files_dir=world.tmp / "relay",
                                  send=backend.send_text, send_file=backend.send_file,
@@ -176,6 +174,7 @@ class Run:
         # WcdbBackend.start
         backend._resolve_groups()
         backend._prime_known_ids()
+        backend._last_session_refresh = wcdb_backend.time.monotonic()  # match WcdbBackend.start before the first poll
         backend._running = True
 
     def _own(self, msg):
@@ -423,7 +422,6 @@ def test_a_group_nobody_named_is_never_typed_into_until_it_has_a_name(world, mon
     """A group made on the phone may have no name: WeChat's search cannot find it by its id, so a draft for it is typed
     nowhere (the backend's GROUP_NO_NAME), it fails and her deal says so; once the boss names the group the next draft
     goes into it by that name."""
-    monkeypatch.setattr(wcdb_backend, "SESSION_REFRESH_SEC", 0)               # (a group's name is asked for each poll)
     run = world.run()
     assert run.prm.boss_groups.scan() == 0
     boss_makes(world, name="")
@@ -443,6 +441,7 @@ def test_a_group_nobody_named_is_never_typed_into_until_it_has_a_name(world, mon
     notice = next(n for n in world.prm_store.deal(packet["deal_id"])["notices"] if n["key"] == GROUP_UNSENT)
     assert notice["text"].startswith(f"#{packet['id']} 没发到老板拉的群里")
     world.db.names[GROUP] = GROUP_NAME                                        # the boss names it
+    monkeypatch.setattr(wcdb_backend, "SESSION_REFRESH_SEC", 0)               # refresh the new name now
     run.poll()
     assert run.backend._chat_names[GROUP] == GROUP_NAME
     world.clock.now += 5
@@ -696,10 +695,10 @@ def test_she_leaves_the_group_and_her_deal_says_so_until_she_is_back(world):
     assert "老板拉的群" not in world.prm_store.deal(deal_id)["attention"]
 
 
-def test_the_group_gone_stops_the_watch_and_her_lines_there_are_silent_again(world):
-    """「群已经不在了」 on her deal (the console's POST): the backend stops reading the group (only the watch read it), her
-    lines there are never drafted again; her deal goes on."""
-    run = world.run()
+@GROUPS
+def test_the_group_gone_stops_the_watch_and_her_lines_there_are_silent_again(world, groups):
+    """A group independently discovered by wildcard stays readable. Neither route may draft or send."""
+    run = world.run(groups=groups)
     party = taken_over(world, run)
     deal_id = world.prm_store.deal_of(party["id"])["id"]
     assert call("/api/prm/deals", "POST", {"action": "group_none", "deal_id": deal_id})[1]["ok"] is True
@@ -708,7 +707,11 @@ def test_the_group_gone_stops_the_watch_and_her_lines_there_are_silent_again(wor
     world.clock.now += 5
     world.db.line(GROUP, HER, "还在吗", world.clock.now)
     run.poll()
-    assert GROUP not in run.backend._chat_names and run.lines() == [("", INVITED), (BOSS, INTRO)]
+    if groups == ("*",):
+        assert GROUP in run.backend._chat_names
+        assert run.lines() == [("", INVITED), (BOSS, INTRO), (HER, "还在吗")]
+    else:
+        assert GROUP not in run.backend._chat_names and run.lines() == [("", INVITED), (BOSS, INTRO)]
     assert [job for job in world.jobs() if "还在吗" in job["text"]] == [] and world.window.typed == []
     assert world.prm_store.party_by_wxid(HER)["active"] == 1
 

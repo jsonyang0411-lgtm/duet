@@ -2,6 +2,8 @@
 
     "agent": {
       "provider": {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "…", "model": "deepseek-flash",
+                   "image_cache": true, "image_cache_max": 64, "image_cache_bytes": 33554432,
+                   "keepalive": true, "keepalive_max": 4, "keepalive_idle_sec": 45,
                    "vision": true, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000,
                    "thinking_budget": 0, "temperature": null, "prompt_cache": true, "background_thinking": "",
                    "rate_backoff_sec": [2, 6, 15], "rate_backoff_cap_sec": 30, "stream": true, "stream_idle_sec": 60},
@@ -28,11 +30,17 @@
                                   # 口令 or her own word of it in these days (0 = always ask as before)
       "ship_candidate_groups": 2,      # a parcel whose creator has no dossier: this many chats of the most recently active
       "ship_candidate_recent": 50,     # ``ship_candidate_recent`` whose names look like her nickname go to the operator (0 = none)
+      "auto_name_group": false,        # uniquely linked, unnamed WeChat groups only
+      "delegation_write_receipt": "compact",  # realtime_writes: one alert for confirmed background writes under an owner grant
+      "group_name_template": "ACE7CN x {达人名}",  # at most 30 characters after substitution
+      "catalog_fresh_hours": 24,      # freshness threshold for the opening check
       "platform_alert_hours": 2,       # a platform whose login is lost is told to the operator once in this many hours
       "platform_alert_max_hours": 12,  # 2026-12-16: an outage that lasts is told again after 2, 4, 8 … hours, never further
                                   # apart than this (0 = always ``platform_alert_hours``); never inside the quiet hours: told
                                   # once when they end if it is still down
       "platform_probe_minutes": 10,    # how often a platform that is down is asked again (read only; 0 = only by what the looks see)
+      "inprocess_catalog": true,      # false = use assist.py products in a subprocess
+      "reuse_chat_snapshot": true,   # reuse only the initial lookup of a background turn, never a final send check
       "read_cache_sec": 45,            # orders / her_orders / returns / products: the same question within these seconds is
                                   # answered from memory (readcache.py; cleared whenever something is carried out; 0 = off)
       "sheet_fast_sec": 60,            # compare_sheet: how long the hat index gets for every 6 rows before a plain local sheet
@@ -62,6 +70,7 @@
                                   # ``quiet_hours`` holds every automatic message to a creator back until the morning.
       "ship_note_days": 14,            # P11: words the operator wants sent with her next waybill (dossier_update on_ship_note)
                                   # wait this many days (1–60), then they are dropped unused
+      "hat_daemon": {"enabled": false, "idle_sec": 600, "cache_max": 64},
       "hat_auto_refresh": true,        # P15.2 v1 local refresh / P16.1 v2 background catalogue sync
       "ships_fast_path": true,         # P10: a parcel's news that code can settle alone takes no model turn: nobody to tell it to
                                   # (no dossier / no linked chat: code tells the operator once in 7 days, with the candidate chats
@@ -87,7 +96,7 @@
                                   # 直播价 other than 日常价 × ``live_discount`` floored, a 佣金 other than the shop's
                                   # ``commission_pct`` %, zero and unknown quantities (``min_stock`` is legacy only)
                                   # ``native``: LibreOffice renders the review pictures when it is installed
-      "router": {"enabled": true, "fast_thinking": "low", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
+      "router": {"enabled": true, "prune_tools": true, "fast_thinking": "low", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
                  "deep_words": [], "fast_max_chars": 40},
                                   # P13: the fast / deep tracks of a look at a chat (router.py): plain greetings, sizes, stock,
                                   # the standard commission, the 货盘, a waybill go ``fast`` (thinking ``fast_thinking``, at
@@ -163,6 +172,8 @@ WORK_FOLDERS = ("图片", "寄样单", "对图单", "outbox")
 
 PROTOCOLS = ("openai", "anthropic")
 DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com", "key_file": "", "model": "deepseek-flash",
+                    "image_cache": True, "image_cache_max": 64, "image_cache_bytes": 32 << 20,
+                    "keepalive": True, "keepalive_max": 4, "keepalive_idle_sec": 45,
                     "vision": True, "thinking": "default", "proxy": "none", "timeout_sec": 120, "max_tokens": 16000,
                     # P8.5: 0 = no budget named; None = each protocol's own temperature; "" = the looks think as ``thinking`` says
                     "thinking_budget": 0, "temperature": None, "prompt_cache": True, "background_thinking": "",
@@ -172,8 +183,9 @@ DEFAULT_PROVIDER = {"protocol": "openai", "base_url": "https://api.deepseek.com"
                     "stream": True, "stream_idle_sec": 60}
 THINKING_LEVELS = ("default", "off", "low")
 THINKING_BUDGET_MIN = 1024                           # the messages endpoint takes no smaller budget (``low`` is this one)
-DEFAULTS = {**chat_vision.DEFAULTS, "stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 900,
+DEFAULTS = {**chat_vision.DEFAULTS, "catalog_fresh_hours": 24, "auto_name_group": False, "group_name_template": "ACE7CN x {达人名}", "stock_max_delta": 500, "stock_max_rows": 50, "stock_read_seconds": 900,
             "looks_per_hour": 120, "first_looks_per_hour": 40, "daily_pause_after": 2,
+            "delegation_write_receipt": "compact",
             "max_steps": 40, "workspace": "", "preview_minutes": 30, "keep_days": 14, "ships_minutes": 20,
             "site_poll_minutes": 0, "deck_writes": "off", "auto_expire_send_hours": 4.0, "operator_coalesce_sec": 4.0,
             # P8 (each one a typed field of ``Settings`` below)
@@ -182,15 +194,17 @@ DEFAULTS = {**chat_vision.DEFAULTS, "stock_max_delta": 500, "stock_max_rows": 50
             # 2026-12-16 (a typed field too)
             "platform_alert_max_hours": 12.0,
             # P8.5 (typed fields as well; tools/assistant/assist.py reads the three sheet_* ones out of config.json itself)
+            "inprocess_catalog": True,
             "read_cache_sec": 45.0, "sheet_fast_sec": 60.0, "sheet_fetch_workers": 4, "sheet_fetch_timeout_sec": 6.0,
             # P8.6 (typed fields too): no number, no address and no creator's name is ever a default here
             "own_public_phones": [], "return_address": "", "rate_requeue_sec": [60.0, 120.0], "rate_requeue_max": 10,
             "sample_logistics": {"dy_vip": "SF", "dy": "SF.DIANSHNAG", "xhs": "ZTO", "default": "ZTO", "dy_vip_min_sales": 0,
                                  "dy_vip_tags": ["核心达人", "高销量", "VIP", "顺丰空运", "顺丰配送"], "dy_vip_accounts": []},
             # P10 (typed fields too)
+            "hat_daemon": {"enabled": False, "idle_sec": 600, "cache_max": 64},
             "hat_auto_refresh": True, "hat_sync_minutes": 720, "hat_sync_gap_sec": 4, "ships_fast_path": True, "suppress_stale_on_again": True,
             # P11 (a typed field too)
-            "ship_note_days": 14,
+            "ship_note_days": 14, "reuse_chat_snapshot": True,
             # P12 (typed fields too)
             "sheet_min_side": 128,
             "card_style": "compact", "notice_chars": 150, "live_slow_sec": 30.0, "quick_answer_hours": 24.0, "sheet_repeat_hours": 24.0,
@@ -198,7 +212,7 @@ DEFAULTS = {**chat_vision.DEFAULTS, "stock_max_delta": 500, "stock_max_rows": 50
             "critic_max_retries": 2,
             "critic": {"enabled": True, "min_picture_px": 40, "live_discount": 0.9, "commission_pct": 25.0, "min_stock": 15,
                        "render_sec": 120.0, "native": True},
-            "router": {"enabled": True, "fast_thinking": "low", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
+            "router": {"enabled": True, "prune_tools": True, "fast_thinking": "low", "fast_max_steps": 4, "fast_model": "", "fast_words": [],
                        "deep_words": [], "fast_max_chars": 40},
             "readonly_browser": {"allowed_domains": []},
             "pipeline": {"enabled": False, "poll_sec": 60, "batch_size": 5, "check_hours": 6,
@@ -295,12 +309,14 @@ class Settings:
     stock_max_rows: int = 50
     stock_read_seconds: int = 900
     continue_on_unverified_independent: bool = True    # proposals._approve: independent items go on past an unverified one
+    reuse_chat_snapshot: bool = DEFAULTS["reuse_chat_snapshot"]
     signed_hello_skip_days: int = 7                    # ships.signed_skip: how far back her chat is read (0 = off)
     ship_candidate_groups: int = 2                     # ships.candidates: how many chats are suggested (0 = off)
     ship_candidate_recent: int = 50                    # … out of this many recently active chats
     platform_alert_hours: float = 2.0                  # health.PlatformHealth: one alert per platform in this window
     platform_alert_max_hours: float = 12.0             # … that doubles while the outage lasts, up to this (0 = no doubling)
     platform_probe_minutes: int = 10                   # … and how often a platform that is down is asked again (0 = never)
+    inprocess_catalog: bool = True
     read_cache_sec: float = 45.0                       # assist_tools.run_cached: the page-walking reads' short memory (0 = off)
     sheet_fast_sec: float = 60.0                       # assist.py sheet: the hat index's time for every 6 rows (0 = no local sheet)
     sheet_fetch_workers: int = 4                       # … the local sheet's downloads at a time
@@ -310,6 +326,7 @@ class Settings:
     rate_requeue_sec: Tuple[float, float] = (60.0, 120.0)   # watch._requeue_rate: the window a rate-limited look waits in
     rate_requeue_max: int = 10                         # … and how often in a row (0 = never)
     sample_logistics: Dict[str, Any] = field(default_factory=lambda: sample_logistics_of(None))   # courier.choose
+    hat_daemon: Dict[str, Any] = field(default_factory=lambda: DEFAULTS["hat_daemon"].copy())
     hat_auto_refresh: bool = True
     hat_sync_minutes: int = DEFAULTS["hat_sync_minutes"]
     hat_sync_gap_sec: int = 4
@@ -332,7 +349,11 @@ class Settings:
     ops_console: Dict[str, Any] = field(default_factory=lambda: ops_console_of(None))   # P14 ops/: the private approval console
     looks_per_hour: int = DEFAULTS["looks_per_hour"]
     first_looks_per_hour: int = DEFAULTS["first_looks_per_hour"]
+    catalog_fresh_hours: int = DEFAULTS["catalog_fresh_hours"]
+    auto_name_group: bool = DEFAULTS["auto_name_group"]
+    group_name_template: str = DEFAULTS["group_name_template"]
     daily_pause_after: int = DEFAULTS["daily_pause_after"]
+    delegation_write_receipt: str = DEFAULTS["delegation_write_receipt"]
 
     @property
     def agent_home(self) -> Path:
@@ -396,6 +417,12 @@ def provider_of(config: Dict[str, Any]) -> Dict[str, Any]:
         raise SettingsError("config.json 的 agent.provider.base_url 要以 https:// 开头（本机测试用的 http:// 只能是 127.0.0.1 或 localhost）")
     if out["proxy"] not in ("none", "env"):
         raise SettingsError("config.json 的 agent.provider.proxy 只能是 none（直连）或 env（走系统代理）")
+    for name in ("image_cache", "keepalive"):
+        if not isinstance(out[name], bool):
+            raise SettingsError(f"config.json 的 agent.provider.{name} 要是 true 或 false")
+    for name in ("image_cache_max", "image_cache_bytes", "keepalive_max", "keepalive_idle_sec"):
+        if type(out[name]) is not int or not 1 <= out[name] <= DEFAULT_PROVIDER[name]:
+            raise SettingsError(f"config.json 的 agent.provider.{name} 要是 1 到 {DEFAULT_PROVIDER[name]} 的整数")
     if out["thinking"] not in THINKING_LEVELS:
         raise SettingsError("config.json 的 agent.provider.thinking 只能是 default（让模型自己想）、low（少想一点）或 off（不想，快一点）")
     out["timeout_sec"] = _int(out["timeout_sec"], 120, 5, 900, "provider.timeout_sec")
@@ -663,8 +690,9 @@ def check_router(section: Any) -> None:
     unknown = sorted(set(section) - set(ROUTER_DEFAULTS))
     if unknown:
         raise SettingsError(f"{where} 里有不认识的项：{'、'.join(unknown)}")
-    if "enabled" in section and not isinstance(section["enabled"], bool):
-        raise SettingsError(f"{where}.enabled 要是 true 或 false")
+    for flag in ("enabled", "prune_tools"):
+        if flag in section and not isinstance(section[flag], bool):
+            raise SettingsError(f"{where}.{flag} 要是 true 或 false")
     if section.get("fast_thinking", ROUTER_DEFAULTS["fast_thinking"]) not in THINKING_LEVELS:
         raise SettingsError(f"{where}.fast_thinking 只能是 off（不想，最快）、low（少想一点）或 default（跟平时一样）")
     _int(section.get("fast_max_steps"), 4, 2, 20, "router.fast_max_steps")
@@ -913,6 +941,13 @@ def load(config_file: Optional[Path] = None) -> Settings:
         vision = chat_vision.limits(section)
     except ValueError as exc:
         raise SettingsError(str(exc)) from None
+    receipt = section.get("delegation_write_receipt", DEFAULTS["delegation_write_receipt"])
+    if receipt not in ("compact", "realtime_writes"):
+        raise SettingsError("config.json 的 agent.delegation_write_receipt 只能是 compact / realtime_writes")
+    naming = section.get("auto_name_group", DEFAULTS["auto_name_group"])
+    template = section.get("group_name_template", DEFAULTS["group_name_template"])
+    if type(naming) is not bool or not isinstance(template, str) or template.count("{达人名}") != 1 or not template.replace("{达人名}", "").strip():
+        raise SettingsError("auto_name_group 须为布尔值，group_name_template 须有品牌和一个 {达人名}")
     tolerant = section.get("continue_on_unverified_independent")
     if tolerant is not None and not isinstance(tolerant, bool):
         raise SettingsError("config.json 的 agent.continue_on_unverified_independent 要是 true 或 false")
@@ -959,8 +994,14 @@ def load(config_file: Optional[Path] = None) -> Settings:
     style = section.get("card_style")
     if style is not None and style not in CARD_STYLES:
         raise SettingsError(f"config.json 的 agent.card_style 只能是 {' / '.join(CARD_STYLES)}（compact：卡上不重复；verbose：照旧全列；clean：微信极简）")
+    daemon = section.get("hat_daemon", {})
+    if not isinstance(daemon, dict) or set(daemon) - set(DEFAULTS["hat_daemon"]):
+        raise SettingsError("config.json 的 agent.hat_daemon 只能设置 enabled、idle_sec、cache_max")
+    daemon = {**DEFAULTS["hat_daemon"], **daemon}
+    if not isinstance(daemon["enabled"], bool):
+        raise SettingsError("config.json 的 agent.hat_daemon.enabled 要是 true 或 false")
     switches = {}
-    for key in ("ships_fast_path", "suppress_stale_on_again", "hat_auto_refresh"):
+    for key in ("inprocess_catalog", "reuse_chat_snapshot", "ships_fast_path", "suppress_stale_on_again", "hat_auto_refresh"):
         value = section.get(key)
         if value is not None and not isinstance(value, bool):
             raise SettingsError(f"config.json 的 agent.{key} 要是 true 或 false")
@@ -978,10 +1019,12 @@ def load(config_file: Optional[Path] = None) -> Settings:
     if (router or {}).get("fast_thinking") == "low" and provider["max_tokens"] <= THINKING_BUDGET_MIN:
         raise SettingsError(f"config.json 的 agent.provider.max_tokens 要大于思考预算（{THINKING_BUDGET_MIN}）：router.fast_thinking 写了 low")
     return Settings(
-        home=base, config=config, config_file=path, provider=provider, **vision,
+        home=base, config=config, config_file=path, provider=provider, **vision, auto_name_group=naming, group_name_template=template,
         looks_per_hour=_int(section.get("looks_per_hour"), DEFAULTS["looks_per_hour"], 1, 3600, "looks_per_hour"),
         first_looks_per_hour=_int(section.get("first_looks_per_hour"), DEFAULTS["first_looks_per_hour"], 1, 3600, "first_looks_per_hour"),
+        catalog_fresh_hours=_int(section.get("catalog_fresh_hours"), DEFAULTS["catalog_fresh_hours"], 1, 720, "catalog_fresh_hours"),
         daily_pause_after=_int(section.get("daily_pause_after"), DEFAULTS["daily_pause_after"], 2, 100, "daily_pause_after"),
+        delegation_write_receipt=receipt,
         stock_max_delta=_int(section.get("stock_max_delta"), DEFAULTS["stock_max_delta"], 1, 10000000, "stock_max_delta"),
         stock_max_rows=_int(section.get("stock_max_rows"), DEFAULTS["stock_max_rows"], 1, 100, "stock_max_rows"),
         stock_read_seconds=_int(section.get("stock_read_seconds"), DEFAULTS["stock_read_seconds"], 30, 3600, "stock_read_seconds"),
@@ -1022,6 +1065,9 @@ def load(config_file: Optional[Path] = None) -> Settings:
         trust=trust_config(section.get("trust", {})),
         memory=memory_config(section.get("memory", {})),
         ops_console={**OPS_CONSOLE_DEFAULTS, **(ops or {})},
+        hat_daemon=dict(enabled=daemon["enabled"],
+                        idle_sec=_int(daemon.get("idle_sec"), DEFAULTS["hat_daemon"]["idle_sec"], 1, 86400, "hat_daemon.idle_sec"),
+                        cache_max=_int(daemon.get("cache_max"), DEFAULTS["hat_daemon"]["cache_max"], 0, 256, "hat_daemon.cache_max")),
         hat_sync_minutes=_int(section.get("hat_sync_minutes"), DEFAULTS["hat_sync_minutes"], 30, 720, "hat_sync_minutes"),
         hat_sync_gap_sec=_int(section.get("hat_sync_gap_sec"), 4, 3, 30, "hat_sync_gap_sec"),
         **switches)

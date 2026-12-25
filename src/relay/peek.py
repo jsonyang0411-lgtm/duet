@@ -154,6 +154,7 @@ class ChatPeek:
         self._reads: collections.deque = collections.deque()
         self._shots = collections.deque()
         self._capturing = threading.Lock()
+        self._naming = threading.Lock()
         self._config_path = Path(os.environ.get("CLAUDE_RELAY_HOME") or Path.home() / ".claude-relay") / "config.json"
         self._lock = threading.Lock()
         self.list_keep_sec = LIST_KEEP_SEC
@@ -241,6 +242,18 @@ class ChatPeek:
         logger.info("CLAUDE_RELAY_READ_CHATS: chat %s… read, %d line(s)%s, for %s", str(found["chat"])[:8],
                     len(lines), " (more before them)" if read.get("more") else "", client or "?")
         return 200, {"chat": self._out(found), "lines": lines, "more": bool(read.get("more"))}, None
+
+    def group_request(self, body, *, write):
+        from .group_naming import request
+        if not self._naming.acquire(blocking=False):
+            return 429, {"why": "正在核对群资料"}
+        try:
+            return request(self, body, write)
+        except Exception as exc:
+            logger.warning("群资料读回失败 (%s)", type(exc).__name__)
+            return 503, dict(UNREADABLE)
+        finally:
+            self._naming.release()
 
     def screenshot(self, body, client):
         """Authenticated loopback only. Re-read the local switch on every request, including after agent restart."""

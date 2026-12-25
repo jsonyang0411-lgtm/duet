@@ -1,4 +1,4 @@
-"""READ tools over tools/assistant/assist.py: one tool for each look-up command, each a subprocess (``agent.assist.run``).
+"""READ tools over tools/assistant/assist.py: one tool per look-up, normally a subprocess (``agent.assist.run``).
 
 Every tool turns its arguments into argv itself: each value is its own argv item (no shell), a value that starts with
 ``-`` is refused, every path must resolve inside the work folder, every number keeps the range assist.py's argparse
@@ -34,6 +34,8 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
+from tools.assistant import chat_format, product_catalog
+
 from .. import assist, readcache, sheetseen, revision
 from ..base import LOCAL, READ, Ctx, Registry, Tool, ToolError, ToolResult
 from ..phones import phone_in
@@ -47,7 +49,6 @@ _ORDER = re.compile(r"^YP[0-9A-Za-z]{6,30}$")
 _CODE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{2,63}$")
 _WAYBILL = re.compile(r"^[0-9A-Za-z]{8,30}$")
 _ID = re.compile(r"^[0-9A-Za-z_.][0-9A-Za-z_.-]{3,39}$")           # a 号 in full (a tail starts with 「…」)
-_LABELLED = re.compile(r"(?:抖音号|抖音ID|抖音id|小红书号|小红书ID|小红书id|UID|uid)\s*[:：=]?\s*([0-9A-Za-z_.][0-9A-Za-z_.-]{3,39})")
 _LINK = re.compile(r"^https://docs\.qq\.com/[^\s&#\"'<>]+$")
 _ROWS = re.compile(r"^[1-9][0-9]{0,4}(-[1-9][0-9]{0,4})?$")
 _SHEET = re.compile(r"(退样图鉴|对图单|候选并排图)：(.+?)（")
@@ -270,11 +271,15 @@ def ids_from_lookup(ctx: Ctx, a: dict, data, out: str) -> None:
 
 
 def ids_from_chat(ctx: Ctx, a: dict, data, out: str) -> None:
-    remember(ctx, *_LABELLED.findall(out))
+    remember(ctx, *chat_format.labelled_ids(out))
 
 
 def run_command(ctx: Ctx, argv: list, spec: "Spec", args: dict) -> ToolResult:
-    code, out, err = run_cached(ctx, argv, spec)
+    return _command_result(ctx, argv, spec, args, run_cached(ctx, argv, spec))
+
+
+def _command_result(ctx, argv, spec, args, completed):
+    code, out, err = completed
     out, err = out.strip(), err.strip()
     if code != 0:
         shown = "\n".join(part for part in (out, err) if part) or f"（命令没有输出，退出码 {code}）"
@@ -285,13 +290,18 @@ def run_command(ctx: Ctx, argv: list, spec: "Spec", args: dict) -> ToolResult:
         refusal = out if code == 1 else ""
         if argv[0] == "doc" and code == 2 and out.startswith("拒绝："):
             refusal = out[3:]
-        wait = re.fullmatch(r"最近 10 分钟助手已经读了 [0-9]+ 次平台(?:和聊天：|：平台读取过于频繁，)先停一下，过 ([1-9]|1[01]) 分钟再查"
-                            r"（查得太密聚水潭会要验证码，机器人用的是同一个登录）", refusal)
-        seconds = int(wait[1]) * 60 if wait and spec.kind == READ else 0
+        wait = re.fullmatch(r"最近 10 分钟助手已经读了 [0-9]+ 次平台数据（(?P<platform>聚水潭|抖店|小红书|微信小店|淘宝|腾讯文档|其他平台)）："
+                            r"平台读取过于频繁，先停一下，过 (?P<minutes>[1-9]|1[01]) 分钟再查，以免触发验证码", refusal)
+        if not wait:
+            wait = re.fullmatch(r"最近 10 分钟助手已经读了 [0-9]+ 次平台(?:和聊天：|：平台读取过于频繁，)先停一下，过 (?P<minutes>[1-9]|1[01]) 分钟再查"
+                                r"（查得太密聚水潭会要验证码，机器人用的是同一个登录）", refusal)
+        seconds = int(wait["minutes"]) * 60 if wait and spec.kind == READ else 0
+        platform = wait.groupdict().get("platform", "") if seconds else ""
         gateway = re.fullmatch(r"网关聊天读取限频，请过 ([1-9]|[1-5][0-9]|6[01]) 秒再读", out)
         if gateway and code == 1 and argv[0] in ("chat", "chats"):
             seconds = int(gateway[1])
-        return ToolResult(fit_text(shown), untrusted=spec.untrusted, error=True, retry_read_sec=seconds)
+        return ToolResult(fit_text(shown), untrusted=spec.untrusted, error=True, retry_read_sec=seconds,
+                          retry_read_platform=platform)
     data = None
     if spec.as_json:
         try:
@@ -299,6 +309,10 @@ def run_command(ctx: Ctx, argv: list, spec: "Spec", args: dict) -> ToolResult:
         except ValueError:
             data = None
     covers = []
+    if spec.name == "chat_read":
+        # Windows print() writes CRLF to the CLI pipe. Match the in-process
+        # renderer before extracting IDs or counting characters for truncation.
+        out = out.replace("\r\n", "\n")
     if spec.name == "chat_read" and "--vision" in argv and out.startswith('{"covers":'):
         header, _, out = out.partition("\n")
         manifest = json.loads(header)
@@ -310,6 +324,15 @@ def run_command(ctx: Ctx, argv: list, spec: "Spec", args: dict) -> ToolResult:
                 path = confine(ctx, rel)
                 if relative(ctx, path) == rel and path.is_file() and 0 < path.stat().st_size <= IMAGE_MAX_BYTES:
                     covers.append(path)
+    if spec.name == "her_orders" and isinstance(data, dict):
+        for row in data.get("orders") or []:
+            if not isinstance(row, dict) or not _ORDER.fullmatch(str(row.get("order_no") or "")):
+                continue
+            person = row.get("daren") or {}
+            if not isinstance(person, dict) or not isinstance(row.get("items"), list):
+                continue
+            codes = [h.get("code") if isinstance(h, dict) else None for h in row["items"]]
+            ctx.prior_samples[row["order_no"]] = (person.get("platform_no"), row.get("status"), codes)
     if spec.ids:
         spec.ids(ctx, args, data, out)                  # (before the answer is cut: what she was found by is not cut;
                                                         # for an answer out of the short memory as well: each session's own)
@@ -361,19 +384,28 @@ def _index_version(settings):
     path = section.get("hat_index") if isinstance(section, dict) else None
     root = Path(str(path or "~/.claude-relay/platform/hat-index")).expanduser()
     stamps = []
-    for name in ("styles.json", "skus.json", "entries.json", ".webot-index/current", ".webot-v2/current", ".webot-v2/state.json"):
+    for name in ("styles.json", "skus.json", "entries.json", "hat_match.py", "hatlib.py", "config.json",
+                 ".webot-index/current", ".webot-v2/current", ".webot-v2/state.json"):
         try:
             stat = (root / name).stat()
-            stamps.append((name, stat.st_mtime_ns, stat.st_size))
+            stamps.append((name, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns, stat.st_ino))
         except OSError:
             continue
     if (root / "vectors-dinos.npy").is_file():
         from tools.assistant import hat_refresh
         try:
             active = hat_refresh.active_v2(root)
-            stamps.append(("v2", active.name, hat_refresh.fresh_v2(root, active)))
+            stamps.append(("v2", active.name, hat_refresh.fresh_v2(root, active),
+                           hat_refresh.stamp(active, hat_refresh.V2_FILES) if active != root else None))
         except (OSError, ValueError, KeyError, TypeError):
             stamps.append(("v2", "invalid"))
+    if (root / ".webot-index/current").is_file():
+        from tools.assistant import hat_refresh
+        active, fresh = hat_refresh.current(root)
+        try:
+            stamps.append(("v1", active.name, fresh, hat_refresh.stamp(active, hat_refresh.PARTS)))
+        except OSError:
+            stamps.append(("v1", "invalid"))
     return str(("sku-photo-v1", root, stamps)) if stamps else ""
 
 
@@ -419,6 +451,9 @@ def seen_run(ctx: Ctx, spec: "Spec", args: dict) -> ToolResult:
     if not ctx.focus or sheetseen.window_sec(ctx.settings) <= 0:
         return lookup()
     parts, pictures = _seen_parts(ctx, argv)
+    # A single code cached for a photo cannot stand in for a whole colour list. Still cache the exact call.
+    if spec.name == "compare_sheet" and argv[-2:] == ["--mode", "all"]:
+        pictures = []
     done = sheetseen.confirmed(ctx.settings, [sha for _, sha in pictures], scope=scope)
     notes = [CONFIRMED_NOTE.format(when=time.strftime("%m-%d %H:%M", time.localtime(done[sha]["at"])), picture=given,
                                    code=done[sha]["code"]) for given, sha in pictures if sha in done]
@@ -444,11 +479,25 @@ def seen_run(ctx: Ctx, spec: "Spec", args: dict) -> ToolResult:
         when = time.strftime("%m-%d %H:%M", time.localtime(kept["at"]))
         return ToolResult(head + REPEAT_NOTE.format(when=when, tool=spec.name) + kept["text"], untrusted=spec.untrusted)
     result = lookup()
-    if not result.error and result.images and "图库尚未更新" not in result.text:
+    if not result.error and result.images and "图库尚未更新" not in result.text and version == _index_version(ctx.settings):
         sheetseen.store(ctx.settings, key, result.text)
     if head:
         result.text = head + result.text
     return result
+
+
+class ChatReader:
+    """Only the watcher's prefetch can supply rendered data. All model calls always read live."""
+
+    def __init__(self, spec):
+        self.spec = spec
+
+    def __call__(self, ctx, args):
+        return run_command(ctx, self.spec.build(ctx, args), self.spec, args)
+
+    def prefetched(self, ctx, args, rendered):
+        completed = (0, rendered[:assist.OUTPUT_MAX], "")
+        return _command_result(ctx, self.spec.build(ctx, args), self.spec, args, completed)
 
 
 class Spec:
@@ -464,13 +513,18 @@ class Spec:
 
     def tool(self) -> Tool:
         def run(ctx: Ctx, args: dict) -> ToolResult:
-            if self.name == "products" and "queries" in args:
-                return _products_batch(ctx, self, args)
+            if self.name == "products":
+                if "queries" in args:
+                    return _products_batch(ctx, self, args)
+                argv = self.build(ctx, args)
+                if _inprocess(ctx):
+                    return _catalog_result(_catalog(ctx), argv)
+                return run_command(ctx, argv, self, args)
             if self.name in SEEN_TOOLS:
                 return seen_run(ctx, self, args)
             return run_command(ctx, self.build(ctx, args), self, args)
         return Tool(self.name, self.about, {"type": "object", "properties": self.props, "required": self.required},
-                    self.kind, run)
+                    self.kind, ChatReader(self) if self.name == "chat_read" else run)
 
 
 # ── the commands ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -562,15 +616,34 @@ def _card(ctx, a):
     return ["card", *([name] if name else []), *ident, *(["--full"] if a.get("full") else []), "--json"]
 
 
-_FULL_PRODUCT_STYLE = re.compile(r"^[A-Z][A-Z0-9_-]*?20(\d{2})(\d{2})(\d{2})0(\d{3})((?:[A-Z]-[A-Z0-9]+)?)$")
+_product_query = product_catalog.short_code
 
 
-def _product_query(value: str) -> str:
-    """A full dated style and its short ERP style share one lookup: DEMO202607270023 -> A7260727023.
-    Other queries (titles and existing short codes) pass through unchanged; assist.py also normalises catalogue-side codes."""
-    upper = value.upper()
-    found = _FULL_PRODUCT_STYLE.fullmatch(upper)
-    return "A7" + "".join(found.group(1, 2, 3, 4)) + found.group(5) if found else value
+def _inprocess(ctx):
+    return assist.run is assist.ORIGINAL_RUN and getattr(ctx.settings, "inprocess_catalog", True)
+
+
+def _catalog(ctx):
+    configured = str(ctx.settings.config.get("prm_workspace") or "").strip()
+    if not configured:
+        return None
+    path = Path(configured).expanduser()
+    # The old CLI starts in the agent work folder, not the watcher's cwd.
+    return product_catalog.load_catalog(Path(ctx.workspace) / path)
+
+
+def _catalog_result(catalog, argv):
+    if catalog is None:
+        return ToolResult(product_catalog.MISSING, error=True)
+    shop = argv[argv.index("--shop") + 1] if "--shop" in argv else ""
+    limit = int(argv[argv.index("--limit") + 1]) if "--limit" in argv else product_catalog.DEFAULT_LIMIT
+    data = product_catalog.result(catalog, argv[1], shop, limit)
+    data = product_catalog.masked(data, chat_format.clean)
+    # Preserve the CLI transport's character ceiling for unusually large SKU lists.
+    out = json.dumps(data, ensure_ascii=False, indent=1)
+    if len(out) > assist.OUTPUT_MAX:
+        return ToolResult(fit_text(out[:assist.OUTPUT_MAX].strip()))
+    return ToolResult(fit_json(data))
 
 
 def _products(ctx, a):
@@ -587,9 +660,11 @@ def _products_batch(ctx, spec: "Spec", a: dict) -> ToolResult:
     if not isinstance(queries, list) or not 1 <= len(queries) <= 10:
         raise ToolError("queries 要写成 1 到 10 个编码 / 关键词的列表。")
     calls = [(raw, _products(ctx, {**a, "query": raw})) for raw in queries]  # every item is valid before the first subprocess
+    local = _inprocess(ctx)
+    catalog = _catalog(ctx) if local else None
     rows = []
     for raw, argv in calls:
-        one = run_command(ctx, argv, spec, {**a, "query": raw})
+        one = _catalog_result(catalog, argv) if local else run_command(ctx, argv, spec, {**a, "query": raw})
         row = {"query": raw}
         try:
             data = json.loads(one.text)
@@ -659,9 +734,16 @@ def _cut(ctx, a):
 def _sheet(ctx, a):
     pairs = [f"{path_of(ctx, p.get('picture') if isinstance(p, dict) else None)}="
              f"{code_of(p.get('code') if isinstance(p, dict) else None)}" for p in items(a, "pairs", 1, 24)]
+    mode = choice(a, "mode", ("candidate", "all"))
     if getattr(ctx, "sheet_revision", None):
-        return revision.rebuild(ctx.sheet_revision, ctx.workspace, pairs)
-    return ["sheet", *pairs, *_sent(a)]
+        original = ctx.sheet_revision["entry"]["map"].get("mode", "candidate")
+        if mode and mode != original:
+            raise ToolError("换款要沿用原单确认方式，改为整单多色或候选比对请重新出完整对图单。")
+        mode = original
+        argv = revision.rebuild(ctx.sheet_revision, ctx.workspace, pairs)
+    else:
+        argv = ["sheet", *pairs, *_sent(a)]
+    return argv + (["--mode", "all"] if mode == "all" else [])
 
 
 def _template(ctx, a):
@@ -751,12 +833,14 @@ def specs() -> List[Spec]:
              "多于 4 张时其余的用 view_image 的 paths 一次看。切歪了改数字再切。",
              {"picture": S, "box": {"type": "array", "items": {"type": "number"}}, "grid": S}, ["picture", "box"], _cut, kind=LOCAL,
              pieces=True),
-        Spec("compare_sheet", "出对图单：每一行是她的图 | 店里这一款的模特图 | 这个颜色的图，下面写编码。pairs 是 [{picture, code}]，一张图一个编码"
-             "（拿不准的同一张图写几次、各配一个编码，最像的写在前面）。程序按她的图分组：每组 A 是首选、B C 备选，店主引用带编号的说明回「全对」或「认款 1A 2B」程序翻成编码。"
+        Spec("compare_sheet", "出三栏对图单（她的图 | 模特图 | 该色单品图）。pairs 是 [{picture, code}]，同图多码每码写一行。"
+             "默认 mode=candidate 每图选一，A 首选、B C 备选，回「全对」只认首选，也可回「认款 1A 2B」。"
+             "明确齐色或同图多色都要时用 mode=all，只列本批要寄的全部款色，不混备选。店主引用带编号的说明回「全对」即确认所有编码。"
              "creator / priority_codes 同 hat_match：她寄样单里有的排前面、标 [已寄样]。"
              "只给店主看，不发给达人（微信里程序会自动把对图单发给店主，不用自己再贴）；「！要再看」的行要店主仔细看。",
              {"pairs": {"type": "array", "items": {"type": "object", "properties": {"picture": S, "code": S},
                                                     "required": ["picture", "code"]}},
+              "mode": {"type": "string", "enum": ["candidate", "all"]},
               "creator": S, "priority_codes": {"type": "array", "items": S}}, ["pairs"], _sheet, kind=LOCAL, sheet=True,
              heavy=True),
         Spec("order_template", "单子的样子（编的值）：sample 寄样单、return 退样单、loan 借样单、commission 专属佣金、link 专属链接、koulin 口令。"

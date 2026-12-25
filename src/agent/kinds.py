@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
-from . import assist as _assist, pricecheck, shared_channel, xhs_samples
+from . import assist as _assist, cooperation, pricecheck, shared_channel, xhs_samples
 from .base import ToolError, wrap_untrusted
 from .settings import ASSIST_FILE, WORKER_FILE, compact_cards, load_module
 
@@ -222,7 +222,11 @@ class PlatformKind(Kind):
         names = ({"dy", "wx"} if action.get("action") == shared_channel.ACTION
                  else set(platforms.action_cli_names(action)))
         if action.get("action") in pricecheck.ACTIONS:
-            names.update(("dy", "wx", "xhs", "jst"))
+            absent = (payload.get("price_scope") or {}).get("absent", ())
+            if "dy" not in absent:
+                names.update(("dy", "jst"))
+            if "wx" not in absent:
+                names.add("wx")
         held = []
         try:
             for name in sorted(names):                  # one global order for the rare multi-platform preview
@@ -529,14 +533,17 @@ class PlatformKind(Kind):
         checks, extra = [], {}
         if action["action"] in pricecheck.ACTIONS:
             try:
-                checks, problems, extra = pricecheck.audit(self.s, platforms, cfg, catalog, action, block.get("run") or {})
+                scope = payload.get("price_scope")
+                checks, problems, extra = pricecheck.audit(
+                    self.s, platforms, cfg, catalog, action, block.get("run") or {},
+                    **({"scope": scope} if scope else {}))
             except pricecheck.Unclear as exc:
                 problems = [str(exc)]
             except Exception as exc:
                 problems = [f"取不到完整核价数据（{type(exc).__name__}），请核实平台登录、账号及商品目录"]
             if problems:
-                return Preview(False, problems=["三平台核价未通过，口令和券暂未办。"
-                                                + "；".join(safe(p, ids) for p in problems)])
+                return Preview(False, problems=["买手核价未通过，口令和券暂未办。"
+                                                + "；".join(safe(p, ids) for p in problems)], payload=extra)
         if "sample_balance" in block:
             # Recomputed under the same CLI locks on every approval. A partial
             # receipt must invalidate the old preview even if no product vanished.
@@ -556,12 +563,34 @@ class PlatformKind(Kind):
         if action["action"] == "dy.designated_commission":
             effect = "建指定达人佣金策略（长期有效，仅对她；页面说次日 0 点生效）"
             if caveat:
-                caveat = "未推广时先建推广；写命令还没在真实平台跑过"
+                caveat = "未推广时先建推广"
         elif action["action"] == "dy.channel_goods":
             effect = "复查后按 9 折建渠道品（长期有效）并绑定她；两步核验才发链接"
         rows = list(platforms.describe(action, entry)) + facts
         lines = [f"要做的：{platforms.label(action['action'])}", *checks]
         nick = _nickname(facts)
+        if action["action"] in ("dy.channel_goods", "dy.designated_commission"):
+            if not nick:
+                from .dossier import creator_of_account, Dossiers
+                path = self.s.agent_home / "dossiers.db"
+                cid = creator_of_account(path, action.get("creator_platform_id"))
+                if cid:
+                    with contextlib.closing(Dossiers(path)) as store:
+                        nick = store.get(cid)["name"]
+            details, sku_names, warnings = [], {}, []
+            if (entry or {}).get("title"):
+                details.append(safe("商品全名：" + entry["title"], ids))
+            for fact in facts:
+                label, value = str(fact.get("label", "")), str(fact.get("value", ""))
+                if label.startswith("SKU "):
+                    parts = label.split(" ", 2)
+                    if len(parts) == 3:
+                        sku_names[parts[1]] = safe(parts[2], ids)
+                if label == "提醒" or (label == "页面提示" and re.search("冲突|低于|不足|异常|违规", value)):
+                    warnings.append(safe(value, ids))
+                if label and value:
+                    details.append(safe(f"{label}：{value}", ids))
+            extra.update(details=details, sku_names=sku_names, warnings=warnings)
         if nick:                                    # the id's last 4 characters alone do not say whom this is for
             lines.append(f"  达人：{tail(action.get('creator_platform_id'))}（昵称：{nick}）")
         compact = compact_cards(self.s)             # (2026-12-16: compact cards say a product's full title once and
@@ -570,6 +599,9 @@ class PlatformKind(Kind):
             lines.append("做了会怎样：" + self._compact_declaration(effect))
         if caveat:
             lines.append("提醒：" + self._compact_declaration(caveat))
+        if action["action"] == "dy.designated_commission":
+            for values in (lines, extra["details"]):
+                values[:] = [re.sub(r"这?条?写命令还没在真实平台上?跑过", "执行后核验", x) for x in values]
         return Preview(True, [safe(line, ids).replace("！", "。")[:400] for line in lines[:400]], block.get("run") or {},
                        payload={"action": action, **extra})
 
@@ -625,7 +657,7 @@ def platform_detail(payload: dict) -> List[str]:
     action = payload.get("action")
     if not isinstance(action, dict) or not action.get("item_id"):
         return []
-    return ["商品 ID：" + safe(action["item_id"])]
+    return ["商品 ID：" + safe(action["item_id"]), *payload.get("details", [])]
 
 
 def _nickname(facts) -> str:
@@ -781,6 +813,9 @@ class OrderKind(_AssistKind):
         again = "-again" if payload.get("command") == "create-again" else ""
         return [verb + again, payload["spec"], *(["--loan"] if payload.get("loan") else [])]
 
+    def verify(self, payload):
+        return super().verify(payload) or cooperation.check_order(self.s, payload)
+
     def _region(self, payload) -> str:
         try:
             r = json.loads(self._spec(payload).read_text(encoding="utf-8")).get("receiver") or {}
@@ -885,7 +920,13 @@ class OrderKind(_AssistKind):
 
     def execute(self, item, key, say, held):
         p = item["payload"]
+        reservation = {}
+        problem = cooperation.check_order(self.s, p, reservation)
+        if problem:
+            return Outcome("failed", [problem], problem, {}, problem)
         out = self._write(item, [*self._argv(p, "create"), "--yes-i-read-this", p["fingerprint"]], say)
+        if out.state == "failed" and reservation and not cooperation.release(self.s, reservation):
+            out.lines.append("置换选款已变化，原名额暂保留，请核实。")
         if out.state == "unknown":     # assist.py's own 「settle」 (a record only it can make) comes with the lines it printed
             out.lines.append("  助手自己也记着这一张的结果不确定，它的 settle 命令（见上面的几行）要店主在聚水潭看过以后另外记。")
         return out

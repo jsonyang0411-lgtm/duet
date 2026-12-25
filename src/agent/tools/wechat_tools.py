@@ -16,7 +16,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, List
 
-from .. import critic, wechat
+from .. import cooperation, critic, wechat
 from .. import proposals as P
 from .. import scheduler
 from ..base import LOCAL, READ, WRITE, Ctx, Registry, Tool, ToolError, ToolResult
@@ -118,6 +118,16 @@ def _schedule(settings, ctx: Ctx, args: dict) -> ToolResult:
 
 def _file_send(settings, ctx: Ctx, payload: dict) -> ToolResult:
     ref = payload["ref"]
+    if ctx.by == "look" and ctx.exchange_reply and ref == ctx.focus:
+        if (ctx.exchange_filed or payload["messages"] != [ctx.exchange_reply]
+                or payload.get("files") or payload.get("deliver_at")):
+            raise ToolError("本轮只提醒她自行重选，不重复提议或承诺多寄。")
+        payload["exchange"] = cooperation.reply_token(settings, ref, ctx.exchange_reply)
+    elif ctx.by == "look" and ref == ctx.focus and cooperation.is_promise(payload["messages"]):
+        problem = cooperation.promise_guard(settings, ref)
+        if problem:
+            raise ToolError(problem)
+        payload["selection_reply"] = True
     if ctx.by == "pipeline":
         payload.update(pipeline=ctx.pipeline, auto_ok=False)
     kind = SendKind(settings)
@@ -210,12 +220,17 @@ def _notify(ctx: Ctx, args: dict) -> ToolResult:
         raise ToolError("这一次没有通到店主的地方：把话写在最后的回答里。")
     files = _notify_files(ctx, args.get("files"))
     seen = critic.gate(ctx, critic.files_of(ctx, files), to_creator=False)      # (P13: the operator gets reviewed files too)
-    text = without_paths(text.strip()) + ("\n" + "\n".join(seen.lines) if seen.lines else "")
+    original = without_paths(text.strip())
+    text = cooperation.routine_report(ctx, original)
+    corrected = text != original
+    text += "\n" + "\n".join(seen.lines) if seen.lines else ""
     files = list(dict.fromkeys(files + [str(Path(ctx.workspace).resolve() / r) for r in seen.images]))[:MAX_FILES]
     if level == "info" and not seen.flagged:
         ctx.notify(text, files, "info")          # (a plain report: it holds no automatic work back)
     else:
         ctx.notify(text, files)
+    if corrected:
+        return ToolResult("未向店主追问合作方式，其他内容和附件如有已排入通知。继续办理，不等答复。" + cooperation.ROUTINE)
     if ctx.by == "operator":
         return ToolResult("已把要发给店主的文件/内容并入本次回复；直接写简洁的最终回答即可，不必复述一遍，也不要报本机文件路径。")
     return ToolResult("已经交给程序，会发到店主的微信里。店主的回答不会回到这一轮：这一条要自己说得清楚（哪个聊天、哪位达人、要他定什么）；"

@@ -1196,4 +1196,5 @@ def test_when_the_bot_cannot_reach_a_nameless_group_the_operator_is_told_to_name
     sw.relay.outcomes = ["failed:GROUP_NO_NAME: " + GROUP_NO_NAME]
     got = sw.approve()
     assert got.states == ("failed",) and sw.relay.went == []
-    assert "还没有群名" in got.text and "起个群名" in got.text and "再回一次「执行」" in got.text
+    assert "还没有群名" in got.text and "起个群名" in got.text and "30 分钟内会重新核对" in got.text
+    assert "再回一次「执行」" not in got.text

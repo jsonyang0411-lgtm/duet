@@ -30,7 +30,7 @@ def unreadable(d, monkeypatch, ref=HER):
     real = d.relay.route
 
     def route(method, path, query, body):
-        if method == "GET" and path == "/relay/chat" and (query.get("ref") or [""])[0] == ref and query.get("last") == ["1"]:
+        if method == "GET" and path == "/relay/chat" and (query.get("ref") or [""])[0] == ref and query.get("last") == ["30"]:
             return 503, {"error": "unreadable", "why": "读不了"}, None, ()
         return real(method, path, query, body)
 
@@ -75,7 +75,7 @@ def test_a_chat_that_comes_back_is_looked_at_on_a_later_try_and_nobody_is_told(d
     state = {"bad": True}
 
     def route(method, path, query, body):
-        if state["bad"] and method == "GET" and path == "/relay/chat" and query.get("last") == ["1"]:
+        if state["bad"] and method == "GET" and path == "/relay/chat" and query.get("last") == ["30"]:
             return 503, {"error": "unreadable", "why": "读不了"}, None, ()
         return real(method, path, query, body)
 

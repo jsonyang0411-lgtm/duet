@@ -30,11 +30,11 @@ def scripted(tmp_path, monkeypatch):
                 advance(0.1)
                 return next(chunks, b"")
 
-            return nullcontext(SimpleNamespace(headers=SimpleNamespace(get_content_type=lambda: response.ctype),
+            return nullcontext(SimpleNamespace(status=200, headers=SimpleNamespace(get_content_type=lambda: response.ctype),
                                                read1=read_one, read=lambda limit: b"".join(chunks)))
 
         monkeypatch.setattr(llm.urllib.request, "build_opener", lambda *a: SimpleNamespace(open=open_response))
-        return llm.Client(make_settings(tmp_path, 1, protocol), sleep=advance)
+        return llm.Client(make_settings(tmp_path, 1, protocol, keepalive=False), sleep=advance)
 
     monkeypatch.setattr(llm, "time", SimpleNamespace(monotonic=lambda: elapsed))
     return client

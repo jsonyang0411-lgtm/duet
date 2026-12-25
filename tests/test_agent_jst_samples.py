@@ -276,6 +276,7 @@ def test_no_link_uses_exact_search_then_checks_non_representative_colours(tool, 
     sheet, = (pc.home / "assistant" / "sheets").rglob("*.picks.json")
     m = json.loads(sheet.read_text("utf-8"))
     assert [row["A"]["code"] for row in m["groups"].values()] == codes
+    assert m["mode"] == "all" and not m["best"]
     assert set(m["shas"]) == set("123")
     assert not executes(pc)
 

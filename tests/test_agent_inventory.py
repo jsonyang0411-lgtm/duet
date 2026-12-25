@@ -260,8 +260,18 @@ def test_multiple_products_and_multiple_skus_one_approval(setup, monkeypatch):
     second["skus"].append(dict(second["skus"][0], skuId="23", code="WHITE", spec="白 L"))
     products = {"11": shop.goods, "12": second}
     done = []
-    monkeypatch.setattr(inventory.StockCLI, "wx_goods", lambda _, pids: {k: products[k] for k in pids})
-    monkeypatch.setattr(inventory.StockCLI, "wx_links", lambda *_: {k: [[CREATOR, "甲", None]] for k in products})
+    reads = []
+
+    def goods(cli, pids):
+        reads.append(tuple(pids))
+        return {k: products[k] for k in pids}
+
+    def links(cli, *args):
+        reads.append("ex-list")
+        return {k: [[CREATOR, "甲", None]] for k in products}
+
+    monkeypatch.setattr(inventory.StockCLI, "wx_goods", goods)
+    monkeypatch.setattr(inventory.StockCLI, "wx_links", links)
 
     def invoke(cli, pid, desired, confirm=""):
         if confirm:
@@ -272,9 +282,12 @@ def test_multiple_products_and_multiple_skus_one_approval(setup, monkeypatch):
 
     monkeypatch.setattr(inventory.StockCLI, "wx_stock", invoke)
     assert "符合 3" in e.scan("wx_links").text
+    reads.clear()
     assert not e.offer(numbers=[1, 2, 3], mode="wx").error and not done
+    assert reads == [("11", "12"), "ex-list"]
     assert "白 L" in e.proposals.card("s1", ctx.turn)
     assert "已核实" in e.answer() and done == ["11", "12"]
+    assert reads == [("11", "12"), "ex-list"] * 2  # fresh on approval, no cross-phase cache
 
 
 def test_private_session_to_flattened_quote_under_full_autonomy(setup):

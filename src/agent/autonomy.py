@@ -58,7 +58,7 @@ WHY = {
     "sample_revision": "寄样已重新预览，请确认新单",
     "sample_risk": "达人连续持样未播或无法核实风险，须人工审批",
     "order_kind": "认不出是哪一种单", "commission_over": "佣金超过自动上限", "commission_unknown": "佣金比例读不出",
-    "price_check": "三平台到手价和优惠期限须店主核对",
+    "price_check": "核价平台、到手价和优惠期限须店主核对",
     "custom_terms": "带了自定的价格 / 库存 / 折扣", "site_review": "选款网站的提交先给你看", "ships_off": "发货通知没开自动",
     "campaign": "建好的渠道品还要报大促（立减），先给你看",
 }
@@ -534,6 +534,8 @@ def chat_label(payload: dict) -> str:
 def step_words(it: dict, deferred_to: Optional[float] = None) -> str:
     """What was done about one item of a bundle, in a few words."""
     kind, payload = it.get("kind"), it.get("payload") or {}
+    if kind == "wechat.name_group":
+        return "已起群名" + framed(payload["name"])
     if kind == "send":
         where = "群" if payload.get("chat_kind") == "group" else "私聊"
         if deferred_to is not None:
@@ -562,11 +564,25 @@ def bundle_label(items: List[dict], fallback: str) -> str:
     return fallback or "这一单"
 
 
+def brief_text(text: str, limit: int = 110) -> str:
+    if len(text) <= limit:
+        return text
+    cut = limit - 1
+    # Back up over an entire SKU, even if it starts just before the boundary.
+    token = re.search(r"[A-Za-z0-9_-]+$", text[:cut])
+    if token and re.match(r"[A-Za-z0-9_-]", text[cut]):
+        cut = token.start()
+    ends = list(re.finditer(r"[\s。！？、，,；;）)]", text[:cut]))
+    if ends and ends[-1].end() >= cut // 2:
+        cut = ends[-1].end()
+    return text[:cut].rstrip() + "…"
+
+
 def ledger_add(state: dict, now: float, line: str) -> None:
     """A success nobody is told at once (``compact``): kept for the next digest."""
     own = state.setdefault("autonomy", {})
     ledger = own.setdefault("ledger", [])
-    ledger.append({"at": float(now), "text": str(line)[:300]})
+    ledger.append({"at": float(now), "text": brief_text(str(line), 300)})
     del ledger[:-LEDGER_MAX]
     if len(ledger) == 1 or not own.get("digest_at"):
         own["digest_at"] = float(now)                      # (the first entry since the last digest starts the clock of the next)
@@ -599,9 +615,7 @@ def digest_take(state: dict, now: float) -> str:
             text = text[len(DONE_MARK):]
         else:
             text = text.replace("助手说：", "", 1)
-            if len(text) > 58:
-                text = text[:40] + "…" + text[-16:]
-            text = "进展 · " + text
+            text = "进展 · " + brief_text(text)
         lines.append(f"· {stamp(e.get('at') or now)} " + text)
     if len(ledger) > DIGEST_LINES:
         lines.insert(1, f"（最早的 {len(ledger) - DIGEST_LINES} 件没列）")
