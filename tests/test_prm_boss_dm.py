@@ -550,6 +550,8 @@ def test_the_real_backend_reads_his_chat_says_the_ack_there_and_never_routes_it(
         run.prm.picture_text = P.PictureText(ocr)
         run.prm.boss_dm.sweep(world.clock.now)                   # (the baseline)
         world.clock.now += 120
+        # 会话列表按单调时钟刷新，同步模拟两分钟后才能查到老板新出现的私聊名称。
+        run.backend._last_session_refresh -= 120
         shot = io.BytesIO()
         Image.new("RGB", (600, 1200), (230, 230, 230)).save(shot, "JPEG")
         data = shot.getvalue()

@@ -43,6 +43,7 @@ from src.wechat.wcdb_backend import WcdbBackend
 
 BOSS, BOSS_NAME = "wxid_boss01", "老板测试"
 HER, HER_NAME = "wxid_creator01", "小美"
+CONTACTS_BY_ALIAS = {"demo_creator": HER, "demo_admin": ADMIN, "demo_boss": BOSS}
 TESTER, TESTER_NAME = "wxid_creator02", "测试达人"
 COLLEAGUE = "wxid_colleague01"
 OWN_NAME = "商务号测试"
@@ -82,7 +83,7 @@ class Window:
         if check.search.group:
             chat = self._chat(name)
         else:
-            chat = {"demo_creator": HER, "demo_admin": ADMIN}[check.search.alias]
+            chat = CONTACTS_BY_ALIAS[check.search.alias]
         if chat is not None:
             self.db.line(chat, ME_SENDER, text, self.clock.now)
         return True
@@ -153,8 +154,8 @@ class Run:
                                              store=world.messages, config=config)
         backend._client = world.db
         backend._window = world.window
-        world.db.get_contacts = lambda: [{"username": HER, "alias": "demo_creator"},
-                                         {"username": ADMIN, "alias": "demo_admin"}]
+        world.db.get_contacts = lambda: [{"username": wxid, "alias": alias}
+                                         for alias, wxid in CONTACTS_BY_ALIAS.items()]
         # Bot._start_claude_relay
         self.relay = ClaudeRelay(config, store=world.relay_store, clock=world.clock, files_dir=world.tmp / "relay",
                                  send=backend.send_text, send_file=backend.send_file,
