@@ -104,14 +104,26 @@ def test_merge_command(d, conflict):
     store.close()
 
 
-def test_daily_group_terms_require_owner(d):
+@pytest.mark.parametrize("chat", [HER, GROUP])
+def test_daily_standard_terms(d, chat):
     enable(d)
-    d.relay.say(GROUP, "佣金和直播支持是怎样的？")
-    reply(d, chat=GROUP, text="老师，直播支持我先核实一下。", auto_ok=False)
-    d.now_look(GROUP)
+    d.relay.say(chat, "佣金和直播支持是怎样的？")
+    words = "标准佣金25%，直播日常价9折，当期活动至12月31日，赠小配件"
+    reply(d, chat=chat, text=words)
+    d.now_look(chat)
     prompt = d.first_text()
-    assert "群里不报佣金" in prompt and "直播价格、活动和赠品仍须问店主" in prompt
+    assert "私聊或单达人合作群主动询问" in prompt
+    assert "核实的当期活动及截止日" in prompt and "跨月不承诺续期" in prompt
     assert "新好友开场白和货盘必须提审" in prompt
+    assert d.relay.sends_to(chat) == [words] and d.item()["state"] == "done"
+
+
+def test_daily_group_special_terms_require_owner(d):
+    enable(d)
+    d.relay.say(GROUP, "能给30%佣金和8.5折吗？")
+    reply(d, chat=GROUP, text="老师，我跟负责人确认一下。", auto_ok=False)
+    d.now_look(GROUP)
+    assert "超过 25%、坑位、保底、8.5 折等特批仍问店主" in d.first_text()
     assert d.relay.sends_to(GROUP) == [] and d.item()["state"] == "proposed"
 
 

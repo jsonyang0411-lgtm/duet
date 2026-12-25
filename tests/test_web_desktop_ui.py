@@ -273,7 +273,7 @@ def test_daily_demo_and_full_are_mutually_exclusive():
         daily = page.get_by_role("switch", name="日常自动")
         full = page.get_by_role("switch", name="全权托管")
         daily.click()
-        page.get_by_text("达人私聊询问标准佣金时回复 25%。", exact=False).wait_for()
+        page.get_by_text("单达人合作群主动询问时，可报标准 25% 佣金、直播日常价 9 折", exact=False).wait_for()
         page.get_by_role("button", name="取消", exact=True).click()
         assert daily.get_attribute("aria-checked") == "false"
         daily.click()
