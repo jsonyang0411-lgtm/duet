@@ -1,12 +1,18 @@
-"""All process, TCP, clock and lock observations are synthetic, including on Windows."""
+"""Synthetic desktop observations plus disposable SQLite handle checks on Windows."""
 import hashlib
 import json
 import os
 import socket
+import sqlite3
 import struct
+import subprocess
 import sys
+import threading
+import time
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -145,7 +151,8 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(rt, "_inventory", lambda: (m.processes, m.listeners))
     monkeypatch.setattr(rt, "_argv", json.loads)
     monkeypatch.setattr(rt, "_held", lambda p: p.name in m.locks)
-    monkeypatch.setattr(rt, "_no_writers", lambda paths: None)
+    m.no_writers = Mock()
+    monkeypatch.setattr(rt, "_no_writers", m.no_writers)
     monkeypatch.setattr(rt, "_peer", lambda sock, pid: rt._require(sock == pid == OWNER, "bad peer"))
     monkeypatch.setattr(rt.http.client, "HTTPConnection", m.connection)
     monkeypatch.setattr(rt, "time", SimpleNamespace(time=lambda: m.clock, monotonic=lambda: m.clock, sleep=m.sleep))
@@ -303,6 +310,19 @@ def test_relaunch_during_freeze_blocks_gateway(machine):
     assert machine.posts == ["/api/agent/stop"]
 
 
+def test_only_stopped_gateway_allows_desktop_relay_and_prm_handles(machine):
+    m = machine
+    r = rt.Runtime(m.site)
+    m.action("/api/agent/stop")
+    assert r.inspect()["gateway"]
+    m.no_writers.assert_not_called()
+    m.action("/api/stop")
+    assert not r.inspect()["gateway"]
+    m.no_writers.assert_called_once_with(
+        r.dbs, allowed_owners={OWNER - 1, OWNER},
+        allowed_paths={Path(m.site["relay_db"]).resolve(), Path(m.site["bot_db"]).resolve()})
+
+
 def test_offline_means_no_desktop_no_listeners_no_writers_or_locks(machine, monkeypatch):
     m = machine
     r = rt.Runtime(m.site)
@@ -319,6 +339,7 @@ def test_offline_means_no_desktop_no_listeners_no_writers_or_locks(machine, monk
         r.offline()
     m.locks.clear()
     assert r.offline()
+    m.no_writers.assert_called_once_with(r.dbs)
     monkeypatch.setattr(rt, "_no_writers", lambda paths: rt._require(len(paths) != 7, "blocked"))
     with pytest.raises(ValueError, match="blocked"):
         r.offline()
@@ -463,3 +484,226 @@ def test_reject_unidentified_database_writer_including_wal(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="句柄"):
         rt._no_writers([tmp_path / "agent.db"])
     assert closed == [42] and len(opened) == 2 and opened[-1].endswith("agent.db-wal")
+
+
+@pytest.fixture
+def handles(tmp_path, monkeypatch):
+    h = SimpleNamespace(relay=tmp_path / "claude_relay.db", bot=tmp_path / "prm.db",
+                        errors={}, opened=[], closed=[], pids=[OWNER], fail=None,
+                        sessions=[], registered=[], capacities=[], ended=[])
+    h.allowed = dict(allowed_owners={OWNER - 1, OWNER}, allowed_paths={h.relay, h.bot})
+
+    def create(target, *args):
+        assert args == (0x80000000, 5, None, 3, 0, None)
+        h.opened.append(target)
+        h.error = h.errors.get(target, 0)
+        return rt.ctypes.c_void_p(-1).value if h.error else 42
+
+    class Manager:
+        def RmStartSession(self, session, flags, key):
+            assert flags == 0 and len(key) == 33
+            session._obj.value = len(h.sessions) + 1
+            h.sessions.append(session._obj.value)
+            return int(h.fail == "start")
+
+        def RmRegisterResources(self, session, count, files, *rest):
+            assert session.value == h.sessions[-1] and count == len(files) == 1
+            assert rest == (0, None, 0, None)
+            h.registered.append(files[0])
+            return int(h.fail == "register")
+
+        def RmGetList(self, session, need, count, info, why):
+            assert session.value == h.sessions[-1] and count._obj.value == len(info)
+            h.capacities.append(len(info))
+            if h.fail == "exception":
+                raise PermissionError(f"{h.relay} {OWNER} --token {TOKEN}")
+            need._obj.value = len(info) + 1 if h.fail == "more" else len(h.pids)
+            why._obj.value = int(h.fail == "reboot")
+            for row, pid in zip(info, h.pids):
+                row.pid = pid
+            count._obj.value = min(len(info), len(h.pids))
+            if need._obj.value > len(info):
+                return 234
+            if h.fail == "overrun":
+                count._obj.value = len(info) + 1
+            return 5 if h.fail == "list" else 0
+
+        def RmEndSession(self, session):
+            h.ended.append(session.value)
+            if h.fail == "end-exception":
+                raise OSError(TOKEN)
+            return int(h.fail == "end")
+
+    def dll(name, **kwargs):
+        if name == "kernel32":
+            assert kwargs == {"use_last_error": True}
+            return SimpleNamespace(CreateFileW=create, CloseHandle=lambda handle: h.closed.append(handle.value))
+        assert name == "rstrtmgr.dll" and kwargs == {"winmode": 0x800}
+        return Manager()
+
+    monkeypatch.setattr(rt.ctypes, "WinDLL", dll, raising=False)
+    monkeypatch.setattr(rt.ctypes, "get_last_error", lambda: h.error, raising=False)
+    return h
+
+
+@pytest.mark.parametrize("name", ["agent.db", "dossiers.db", "memory.db", "agent_send.db", "agent_events.db"])
+@pytest.mark.parametrize("suffix", ["", "-wal", "-shm", "-journal"])
+def test_core_files_never_allow_desktop_handles(handles, name, suffix):
+    h = handles
+    db = h.relay.with_name(name)
+    h.errors[str(db) + suffix] = 32
+    with pytest.raises(rt._Blocked, match="句柄"):
+        rt._no_writers([db], **h.allowed)
+    assert not h.sessions
+
+
+@pytest.mark.parametrize("missing", ["owners", "paths", "both"])
+def test_sharing_violation_needs_both_allowlists(handles, missing):
+    h = handles
+    h.errors[str(h.relay)] = 32
+    options = {} if missing == "both" else dict(h.allowed, **{"allowed_" + missing: set()})
+    with pytest.raises(rt._Blocked, match="句柄"):
+        rt._no_writers([h.relay], **options)
+    assert not h.sessions
+
+
+@pytest.mark.parametrize("suffix,code", [("", 2), ("", 5), ("-shm", 5)])
+def test_only_missing_sidecars_are_ignored(handles, suffix, code):
+    h = handles
+    h.errors = {str(h.bot) + s: 2 for s in ("-wal", "-shm", "-journal")}
+    rt._no_writers([h.bot], **h.allowed)
+    assert h.closed == [42] and len(h.opened) == 4
+    h.errors[str(h.bot) + suffix] = code
+    with pytest.raises(rt._Blocked, match="句柄"):
+        rt._no_writers([h.bot], **h.allowed)
+    assert not h.sessions
+
+
+@pytest.mark.parametrize("pids", [[OWNER], [OWNER - 1, OWNER]])
+def test_desktop_handles_checked_for_each_file(handles, pids):
+    h = handles
+    h.pids = pids
+    targets = [str(db) + s for db in (h.relay, h.bot) for s in ("", "-wal", "-shm", "-journal")]
+    h.errors = dict.fromkeys(targets, 32)
+    rt._no_writers([h.relay, h.bot], **h.allowed)
+    assert h.opened == h.registered == targets and not h.closed
+    assert h.capacities == ([1] if len(pids) == 1 else [1, 2]) * len(targets)
+    assert h.sessions == h.ended == list(range(1, len(targets) + 1))
+
+
+@pytest.mark.parametrize("suffix", ["", "-wal", "-shm", "-journal"])
+def test_foreign_opener_revealed_only_after_resize(handles, suffix):
+    h = handles
+    target = str(h.bot) + suffix
+    h.errors[target] = 32
+    h.pids = [OWNER, WORKER]
+    with pytest.raises(rt._Blocked, match="句柄"):
+        rt._no_writers([h.bot], **h.allowed)
+    assert h.registered == [target] and h.capacities == [1, 2] and h.ended == [1]
+
+
+@pytest.mark.parametrize("fail", [
+    "start", "register", "list", "end", "exception", "end-exception", "reboot", "empty", "zero",
+    "foreign", "too-many", "more", "overrun",
+])
+def test_restart_manager_fails_closed_and_redacts_errors(handles, fail):
+    h = handles
+    h.errors[str(h.relay)] = 32
+    h.fail = fail
+    h.pids = {"empty": [], "zero": [0], "foreign": [WORKER], "too-many": [OWNER] * 65}.get(fail, [OWNER])
+    if fail == "zero":
+        h.allowed["allowed_owners"].add(0)
+    with pytest.raises(rt._Blocked) as exc:
+        rt._no_writers([h.relay], **h.allowed)
+    assert str(exc.value) == "关联库仍被写入或无法确认文件句柄"
+    if fail.endswith("exception"):
+        assert exc.value.__suppress_context__
+    assert h.sessions == [1] and h.ended == ([] if fail == "start" else [1])
+    if fail in ("start", "register"):
+        assert not h.capacities
+    elif fail == "more":
+        assert h.capacities == [1, 2, 3, 4]
+    else:
+        assert h.capacities == [1]
+
+
+_HOLD_SQLITE = """
+import os, sqlite3, sys
+from contextlib import closing
+db, mode = sys.argv[1], sys.argv[2]
+with closing(sqlite3.connect(db)) as conn:
+    pragma = "PRAGMA journal_mode=WAL" if mode == "wal" else "PRAGMA journal_mode"
+    assert conn.execute(pragma).fetchone() == (mode,)
+    conn.execute("CREATE TABLE IF NOT EXISTS marker (owner INTEGER)")
+    conn.execute("INSERT INTO marker VALUES (?)", (os.getpid(),))
+    conn.commit()
+    sys.stdout.write("ready\\n")
+    sys.stdout.flush()
+    sys.stdin.read(1)
+"""
+
+
+@contextmanager
+def _idle_sqlite(db, mode):
+    kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    child = subprocess.Popen(
+        [sys.executable, "-I", "-B", "-c", _HOLD_SQLITE, str(db), mode],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kwargs,
+    )
+    watchdog = threading.Timer(15, child.kill)
+    watchdog.start()
+    try:
+        try:
+            line = child.stdout.readline()
+        finally:
+            watchdog.cancel()
+            watchdog.join()
+        assert line.strip() == "ready" and child.poll() is None, child.stderr.read()
+        yield child
+    finally:
+        try:
+            if child.stdin and not child.stdin.closed:
+                child.stdin.close()
+        finally:
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+            err = child.stderr.read() if child.stderr else ""
+            for stream in (child.stdout, child.stderr):
+                if stream and not stream.closed:
+                    stream.close()
+        assert child.returncode == 0, err
+
+
+def _check_snapshot_backup(db, pid):
+    # backup() retries SQLITE_BUSY even with timeout=0. Bound those retries independently.
+    deadline = time.monotonic() + 5
+
+    def progress(status, remaining, total):
+        assert time.monotonic() < deadline, "SQLite backup timed out"
+
+    with closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True, timeout=0)) as guard:
+        guard.execute("BEGIN IMMEDIATE")
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=0)) as source, \
+                closing(sqlite3.connect(db.with_name("backup.db"))) as out:
+            source.backup(out, progress=progress, sleep=0.05)
+            assert out.execute("SELECT owner FROM marker").fetchall() == [(pid,)]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows SQLite handle and Restart Manager check")
+@pytest.mark.parametrize("mode", ["delete", "wal"])
+def test_native_sqlite_handles_and_snapshot(tmp_path, mode):
+    db = tmp_path.resolve() / "relay.db"
+    with _idle_sqlite(db, mode) as child:
+        with pytest.raises(rt._Blocked, match="句柄"):
+            rt._no_writers([db])
+        rt._no_writers([db], allowed_owners={child.pid}, allowed_paths={db})
+        _check_snapshot_backup(db, child.pid)
+        with pytest.raises(rt._Blocked, match="句柄"):
+            rt._no_writers([db], allowed_owners={os.getpid()}, allowed_paths={db})
+        with _idle_sqlite(db, mode) as second:
+            with pytest.raises(rt._Blocked, match="句柄"):
+                rt._no_writers([db], allowed_owners={child.pid}, allowed_paths={db})
+            rt._no_writers([db], allowed_owners={child.pid, second.pid}, allowed_paths={db})

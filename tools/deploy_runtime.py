@@ -19,7 +19,7 @@ import subprocess
 import time
 from contextlib import closing
 from datetime import datetime, timezone
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -35,7 +35,7 @@ def _require(condition, message):
         raise _Blocked(message)
 
 
-def _safe(fn):
+def _safe(fn, *, error="运行状态或响应无法核实，请就地检查，勿重复执行启停"):
     @wraps(fn)
     def checked(*args, **kwargs):
         try:
@@ -43,7 +43,7 @@ def _safe(fn):
         except _Blocked:
             raise
         except Exception:
-            raise _Blocked("运行状态或响应无法核实，请就地检查，勿重复执行启停") from None
+            raise _Blocked(error) from None
     return checked
 
 
@@ -220,8 +220,48 @@ def _held(path):
         return False
 
 
-def _no_writers(paths):
-    """An open handle with write access conflicts even if its process has an unfamiliar name."""
+_HANDLE_ERROR = "关联库仍被写入或无法确认文件句柄"
+_safe_handles = partial(_safe, error=_HANDLE_ERROR)
+
+
+class _ProcessInfo(ctypes.Structure):
+    # RM_PROCESS_INFO. FILETIME is two DWORDs, not an 8-byte-aligned integer on Win64.
+    _fields_ = [("pid", ctypes.c_uint32), ("creation", ctypes.c_uint32 * 2),
+                ("app", ctypes.c_wchar * 256), ("service", ctypes.c_wchar * 64),
+                ("type", ctypes.c_uint32), ("status", ctypes.c_uint32),
+                ("session", ctypes.c_uint32), ("restartable", ctypes.c_int32)]
+
+
+@_safe_handles
+def _openers_allowed(path_str, allowed_owners):
+    """Require a complete, nonempty Restart Manager result for this exact file."""
+    rm = ctypes.WinDLL("rstrtmgr.dll", winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
+    session = ctypes.c_uint32()
+    key = ctypes.create_unicode_buffer(33)
+    _require(rm.RmStartSession(ctypes.byref(session), 0, key) == 0, _HANDLE_ERROR)
+    try:
+        files = (ctypes.c_wchar_p * 1)(path_str)
+        _require(rm.RmRegisterResources(session, 1, files, 0, None, 0, None) == 0, _HANDLE_ERROR)
+        capacity = 1  # Normally only the desktop process holds the idle connection.
+        for _ in range(4):
+            need, count, why = ctypes.c_uint32(), ctypes.c_uint32(capacity), ctypes.c_uint32()
+            info = (_ProcessInfo * capacity)()
+            code = rm.RmGetList(session, ctypes.byref(need), ctypes.byref(count), info, ctypes.byref(why))
+            _require(need.value <= 64, _HANDLE_ERROR)
+            if code != 234:  # ERROR_MORE_DATA
+                break
+            _require(need.value > 0, _HANDLE_ERROR)
+            capacity = need.value
+        _require(code == 0 and 1 <= count.value <= len(info) and why.value == 0
+                 and all(row.pid > 0 and row.pid in allowed_owners for row in info[:count.value]),
+                 _HANDLE_ERROR)
+    finally:
+        _require(rm.RmEndSession(session) == 0, _HANDLE_ERROR)
+
+
+@_safe_handles
+def _no_writers(paths, *, allowed_owners=None, allowed_paths=None):
+    """Probe write sharing on every file, including SQLite sidecars."""
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     create = kernel.CreateFileW
     create.argtypes = [ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p,
@@ -230,11 +270,16 @@ def _no_writers(paths):
     for path in paths:
         for suffix in ("", "-wal", "-shm", "-journal"):
             # OPEN_EXISTING with GENERIC_READ. Metadata-only opens can bypass share checks.
-            handle = create(str(path) + suffix, 0x80000000, 5, None, 3, 0, None)
+            target = str(path) + suffix
+            handle = create(target, 0x80000000, 5, None, 3, 0, None)
             if handle == ctypes.c_void_p(-1).value:
-                if suffix and ctypes.get_last_error() == 2:
+                err = ctypes.get_last_error()
+                if suffix and err == 2:
                     continue
-                raise _Blocked("关联库仍被写入或无法确认文件句柄")
+                if err == 32 and allowed_owners and allowed_paths and path in allowed_paths:
+                    _openers_allowed(target, allowed_owners)
+                    continue
+                raise _Blocked(_HANDLE_ERROR)
             kernel.CloseHandle(ctypes.c_void_p(handle))
 
 
@@ -598,7 +643,9 @@ class Runtime:
         invites = _writers(procs, desktop, result["pid"], self.protected,
                            verified_prm=(result.get("prm") or {}).get("pid", 0))
         if not gateway:
-            _no_writers(self.dbs)
+            # The original desktop can retain idle relay and PRM connections after /api/stop.
+            _no_writers(self.dbs, allowed_owners=desktop,
+                        allowed_paths={self.paths["relay_db"], self.paths["bot_db"]})
         self.identity = identity.copy()
         return dict(**result, identity=identity, gateway=gateway, invites=invites)
 
