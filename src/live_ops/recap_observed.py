@@ -1,5 +1,6 @@
 """补齐千川后台可见的变化。平台不给操作人时保留来源不明，不把自动结束归给运营。"""
 from collections import defaultdict
+from datetime import datetime
 from hashlib import sha256
 
 from .recap_data import number, stamp
@@ -40,6 +41,37 @@ def _effects(a):
     return {"target" if op in ("roi", "batch") else op}
 
 
+def _matches_change(action, key, old, value, row):
+    """已核实的动作只解释同方向、同目标的新值，其他变化仍保留独立证据。"""
+    params = action["params"]
+    if key == "switch":
+        desired = "off" if action["action"].endswith(("_pause", "_stop")) else params.get("--to")
+        return value == desired
+    if key == "status":
+        if action["action"].endswith("_stop"):
+            return value in ("手动关停", "已终止", "已结束", "调控结束", "ended")
+        if action["action"].endswith("_pause") or params.get("--to") == "off":
+            return value in ("手动暂停", "已暂停", "paused")
+        return params.get("--to") == "on" and value in ("投放中", "调控中", "进行中", "running")
+    if key == "materials":
+        def ids(param):
+            return set(str(params.get(param) or "").split(",")) - {""}
+
+        expected = ids("--videos") or set(old.split(","))
+        expected = (expected | ids("--add-videos")) - ids("--remove-videos")
+        return bool(expected) and set(value.split(",")) == expected
+    if key == "end":
+        duration = number(params.get("--duration"))
+        if duration is None or not row.get("start"):
+            return False
+        try:
+            start, end = (datetime.fromisoformat(stamp(v)) for v in (row["start"], value))
+        except (ValueError, TypeError, AttributeError):
+            return False
+        return (end - start).total_seconds() == round(duration * 3600)
+    return True
+
+
 def observed_actions(frames, session, known):
     # 只按同一个目标、对应字段和时间区间核对。不把出价变化当成同一任务的预算变化。
     evidence = defaultdict(list)
@@ -54,7 +86,7 @@ def observed_actions(frames, session, known):
 
     matched_logs = set()
 
-    def covered(family, tid, key, lo, hi, value=None, log=None):
+    def covered(family, tid, key, lo, hi, value=None, log=None, old=None, row=None):
         for a in evidence[family.split("_")[0], tid, key]:
             if log is not None:
                 if a["q"] in matched_logs:
@@ -62,18 +94,16 @@ def observed_actions(frames, session, known):
                 before = number(a["params"].get("--from"))
                 if before is not None and log["before"] is not None and before != log["before"]:
                     continue
-            if key == "status":
-                if value == "手动关停" and not a["action"].endswith("_stop"):
-                    continue
-                if value == "手动暂停" and a["params"].get("--to") != "off" and not a["action"].endswith("_pause"):
-                    continue
+            if not _matches_change(a, key, old, value, row):
+                continue
             if value is not None and key in ("bid", "target", "budget", "switch"):
                 desired = a["params"].get({"target": "--roi"}.get(key, "--" + key), a["params"].get("--to"))
                 if desired is not None and (str(value) != str(desired) if key == "switch" else
                                             number(value) != number(desired)):
                     continue
-            if key == "created" or (a["at"][:19] <= hi[:19] and
-                                    (a.get("returned") or a["known"])[:19] >= lo[:19]):
+            if ((key == "created" and session["first"][:19] <= a["at"][:19] <= lo[:19] <= hi[:19])
+                    or (key != "created" and a["at"][:19] <= hi[:19] and
+                        (a.get("returned") or a["known"])[:19] >= lo[:19])):
                 if log is not None:
                     matched_logs.add(a["q"])
                 return True
@@ -124,7 +154,7 @@ def observed_actions(frames, session, known):
                 continue
             ref = kind, tid
             created = row.get("created")
-            new = ref not in seen and created and session["first"][:19] <= created <= f["at"]
+            new = ref not in seen and created and session["first"][:19] <= created <= min(f["at"], session.get("end", f["at"]))
             if new and not covered(family, tid, "created", created, f["at"]):
                 add(family, tid, "start", created, f, {"平台创建时间": created})
             seen.add(ref)
@@ -139,7 +169,7 @@ def observed_actions(frames, session, known):
                 prev[ref, key] = val, f["at"]
                 if key == "status" and new and row.get("status_detail") in ("手动暂停", "手动关停"):
                     old, lo = "创建", created
-                if old == val or lo >= f["at"] or covered(family, tid, key, lo, f["at"], val):
+                if old == val or lo >= f["at"] or covered(family, tid, key, lo, f["at"], val, old=old, row=row):
                     continue
                 if kind == "main" and key == "target" and any(lo[:19] <= at[:19] <= f["at"][:19] for at in roi_logs):
                     continue

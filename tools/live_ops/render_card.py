@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -57,9 +58,13 @@ def font_file(weight: str = "regular") -> Optional[str]:
     return None
 
 
+def _finite(value: Any) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
+
+
 def num(value: Any, prefix: str = "", suffix: str = "") -> str:
     """最多两位小数、不带多余的 0；读不到的是「—」。"""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if not _finite(value):
         return "—"
     text = f"{float(value):.2f}".rstrip("0").rstrip(".") or "0"
     return f"{prefix}{text}{suffix}"
@@ -67,16 +72,16 @@ def num(value: Any, prefix: str = "", suffix: str = "") -> str:
 
 def signed(value: Any, prefix: str = "", suffix: str = "") -> str:
     """增量：正数带 ``+``，读不到是空串（不占表格宽度）。"""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if not _finite(value):
         return ""
     sign = "+" if value > 0 else ("-" if value < 0 else "")
     return f" ({sign}{num(abs(value), prefix, suffix)})"
 
 
 def pct(value: Any) -> str:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if not _finite(value):
         return "—"
-    return f"{value:.1f}%" if abs(value) <= 1 else f"{value:.1f}%"
+    return f"{value:.1f}%"
 
 
 class _Canvas:
@@ -167,7 +172,7 @@ def is_ended(task: dict) -> bool:
 def is_running(task: dict) -> bool:
     if is_ended(task):
         return False
-    status = f"{task.get('status') or ''}".casefold()
+    status = f"{task.get('status') or ''} {task.get('status_text') or ''}".casefold()
     return "paused" not in status and "暂停" not in status
 
 
@@ -213,7 +218,12 @@ def _groups(snapshot: dict, tasks: list) -> dict:
         return given
     buckets = {g: {"running": [], "inactive_summary": None, "cost": None, "orders": None, "net_roi": None} for g in HEAT_GROUPS}
     for task in tasks:
-        buckets[_group_of(task)]["running"].append(task)
+        group = buckets[_group_of(task)]
+        group["count"] = group.get("count", 0) + 1
+        if is_running(task):
+            group["running"].append(task)
+        else:
+            group["inactive_summary"] = {"count": group["count"] - len(group["running"])}
     return buckets
 
 
@@ -244,7 +254,7 @@ def _render_overview(c: _Canvas, snapshot: dict, plan: dict, y: int) -> int:
         c.text((left + 32, top + 24), label, 28, MUTED)
         c.text((left + 32, top + 68), value, 60, color, "bold", width=tile_width - 64)
     y += ((len(tiles) + 1) // 2) * (tile_height + gap) + 4
-    if isinstance(cost, (int, float)) and isinstance(budget, (int, float)) and budget > 0:
+    if _finite(cost) and _finite(budget) and budget > 0:
         used = max(0.0, min(1.0, cost / budget))
         c.text((PAD, y), f"日预算已用 {used * 100:.0f}%", 28, MUTED)
         c.draw.rounded_rectangle((PAD + 280, y + 10, WIDTH - PAD, y + 30), radius=10, fill=LINE)
@@ -265,7 +275,7 @@ def _render_table1(c: _Canvas, snapshot: dict, plan: dict, tasks: list, y: int) 
     y = c.section_title(y, "表 1 · 口径拆解", f"较上轮 {str(deltas.get('prev_snapshot_at') or '—')[11:16]}")
     cols = [("口径", 0, 220, "la"), ("消耗（增量）", 230, 330, "la"), ("成交", 570, 150, "la"), ("净 ROI", 740, 200, "ra")]
     share = basic.get("basic_cost_share")
-    basic_label = f"主计划（{pct(share * 100)}）" if isinstance(share, (int, float)) else "主计划自己"
+    basic_label = f"主计划（{pct(share * 100)}）" if _finite(share) else "主计划自己"
     rows = [
         ("总达成", plan.get("overall_cost"), deltas.get("overall_cost_delta"),
          plan.get("overall_orders"), deltas.get("overall_orders_delta"), plan.get("overall_net_roi"), True),
@@ -302,7 +312,7 @@ def _render_table1(c: _Canvas, snapshot: dict, plan: dict, tasks: list, y: int) 
 
 def _render_table2(c: _Canvas, snapshot: dict, y: int) -> int:
     videos = [v for v in (snapshot.get("videos") or []) if isinstance(v, dict)]
-    videos.sort(key=lambda v: (v.get("cost") is None, -(v.get("cost") or 0)))
+    videos.sort(key=lambda v: -v["cost"] if _finite(v.get("cost")) else math.inf)
     shown = videos[:MAX_VIDEO_ROWS]
     count = f"共 {len(videos)} 条素材" if snapshot.get("videos") is not None else "未读到"
     y = c.section_title(y, "表 2 · 大计划素材明细", count)
@@ -444,7 +454,8 @@ def render(snapshot: dict, out_path) -> str:
     others = []
     for key, label in (("boost_tasks", "一键起量"), ("search_boost_tasks", "搜索抢首屏"), ("heating_plans", "直播加热")):
         rows = snapshot.get(key)
-        count = "未读到" if rows is None else sum(1 for r in rows if not (isinstance(r, dict) and r.get("ended")))
+        known = isinstance(rows, list) and all(isinstance(r, dict) and type(r.get("ended")) is bool for r in rows)
+        count = sum(not r["ended"] for r in rows) if known else "未读到"
         others.append(f"{label} {count}")
     c.text((PAD, y), "｜".join(others), 28, MUTED, width=inner)
     y += 48

@@ -73,6 +73,7 @@ class Outbox:
         self.refresh_review = None
         self.hold = lambda msg: False     # a quiet-hours digest must not block unrelated receipts behind it
         self.items: List[dict] = []
+        self._in_flight = None
         self.lost: List[int] = []                   # bundle numbers of cards that never got through
         self._pause = 0.0                           # nothing is handed over before this (monotonic)
         self._slow = 0                              # "not now" answers in a row
@@ -107,8 +108,9 @@ class Outbox:
         if review:
             self.items[-1].update(review=review, submitted=False)
         while len(self.items) > MAX_MESSAGES:                       # (the oldest that is not a card goes first)
-            plain = [m for m in self.items if not m["card"]]
-            gone = plain[0] if plain else self.items[0]
+            # 中继等待期间允许入队。真正的在途项可能位于暂缓消息之后。
+            candidates = [m for m in self.items if m is not self._in_flight]
+            gone = next((m for m in candidates if not m["card"]), candidates[0])
             self.items.remove(gone)
             if gone["card"] and gone["card"] not in self.lost:
                 self.lost.append(gone["card"])
@@ -172,8 +174,12 @@ class Outbox:
                 if not self.refresh_review or not self.refresh_review(head):
                     self._drop(head)
                     continue
-            if not self._one(ref, head):
-                return
+            self._in_flight = head
+            try:
+                if not self._one(ref, head):
+                    return
+            finally:
+                self._in_flight = None
 
     def _one(self, ref: str, msg: dict) -> bool:
         """True when the queue moved (the message is over, or it was changed so that it can be tried at once)."""

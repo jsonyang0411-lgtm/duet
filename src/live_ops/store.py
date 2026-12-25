@@ -7,8 +7,11 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 import os
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -73,6 +76,8 @@ def normalize_advice_id(raw: Any) -> str:
 
 def _advice_row(row: sqlite3.Row) -> Dict[str, Any]:
     item = dict(row)
+    for key in ("scope_account", "scope_plan", "scope_scene"):
+        item.pop(key, None)
     try:
         ids = json.loads(item.get("plan_ids_json") or "[]")
         item["plan_ids"] = [str(x) for x in ids] if isinstance(ids, list) else []
@@ -105,6 +110,10 @@ def checked_state(data: Any) -> dict:
     if data.get("cursor") is not None and (isinstance(data["cursor"], bool) or not isinstance(data["cursor"], int)):
         raise ValueError("cursor")
     state["cursor"] = data.get("cursor")
+    if not isinstance(data.get("reread", False), bool):
+        raise ValueError("reread")
+    if data.get("reread"):
+        state["reread"] = True
     if not isinstance(data.get("seen", []), list) or not all(isinstance(x, str) for x in data.get("seen", [])):
         raise ValueError("seen")
     state["seen"] = list(data.get("seen", []))[-SEEN_KEPT:]
@@ -124,7 +133,8 @@ def checked_state(data: Any) -> dict:
         item = data["inflight"]
         if (not isinstance(item, dict) or not isinstance(item.get("ids"), list)
                 or not all(isinstance(pid, str) and re.fullmatch("Q[0-9]+", pid) for pid in item["ids"])
-                or not re.fullmatch("[0-9a-f]{16}", item.get("trace_id", ""))):
+                or not isinstance(item.get("trace_id"), str)
+                or not re.fullmatch("[0-9a-f]{16}", item["trace_id"])):
             raise ValueError("inflight")
         state["inflight"] = item
     return state
@@ -136,6 +146,7 @@ class LiveStore:
         self.now = now
         self.db_path = self.workspace / "live_ops.db"
         self.state_path = self.workspace / "live_watch.json"
+        self.state_damaged = False
         self._lock = threading.RLock()
         self._closed = False
         self._db = sqlite3.connect(str(self.db_path), check_same_thread=False)
@@ -145,6 +156,10 @@ class LiveStore:
             self._db.executescript(_SCHEMA)
             if "budget_delta" not in {r[1] for r in self._db.execute("PRAGMA table_info(approvals)")}:
                 self._db.execute("ALTER TABLE approvals ADD COLUMN budget_delta REAL")
+            columns = {r[1] for r in self._db.execute("PRAGMA table_info(advice)")}
+            for column in ("scope_account", "scope_plan", "scope_scene"):
+                if column not in columns:
+                    self._db.execute(f"ALTER TABLE advice ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
 
     def close(self) -> None:
         with self._lock:
@@ -160,7 +175,7 @@ class LiveStore:
                 return
             with self._db:
                 self._db.execute(
-                    "INSERT OR REPLACE INTO approvals (plan_id, digest, action, group_id, source, status, created_at, expires_ts, card_text, budget_delta)"
+                    "INSERT INTO approvals (plan_id, digest, action, group_id, source, status, created_at, expires_ts, card_text, budget_delta)"
                     " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
                     (plan["plan_id"], plan["digest"], plan["action"], group_id, source,
                      created_at, float(plan["expires_ts"]), plan["card_text"], plan.get("budget_delta_yuan")))
@@ -198,7 +213,7 @@ class LiveStore:
                 (now,)).fetchall()]
         return rows
 
-    def forecast(self, ledger, cards=()):
+    def forecast(self, ledger, cards=(), *, account="", plan_id="", scene=""):
         # 老卡缺少金额列时只认原始计划文件，已经入账的单即使审批库还没同步也不重复计入。
         pending = {r["plan_id"]: r for r in self.pending()}
         pending.update({r["plan_id"]: r for r in cards})
@@ -208,13 +223,31 @@ class LiveStore:
             if pid in counted or row.get("preview_only") or "仅预览，试用操作" in row["card_text"]:
                 continue
             amount = row.get("budget_delta_yuan", row.get("budget_delta"))
-            if amount is None:
+            if amount is None or account or plan_id or scene:
                 try:
-                    amount = json.loads((self.workspace / "plans" / f"{pid}.json").read_text("utf-8"))["budget_delta_yuan"]
-                except (OSError, ValueError, KeyError):
+                    plan = row
+                    if not row.get("account_digest") or amount is None:
+                        if not re.fullmatch("Q[0-9]+", pid):
+                            return None
+                        plan = json.loads((self.workspace / "plans" / f"{pid}.json").read_text("utf-8"))
+                    if not isinstance(plan, dict) or (row.get("digest") and row["digest"] != plan.get("digest")):
+                        return None
+                    if account and plan.get("account_digest") != account:
+                        if not plan.get("account_digest"):
+                            return None
+                        continue
+                    if (plan_id and plan_id != plan.get("live_plan_id")) or (scene and scene != plan.get("scene")):
+                        continue
+                    amount = plan["budget_delta_yuan"]
+                except (OSError, ValueError, KeyError, TypeError):
                     return None
-            total += amount
-        return round(total, 2)
+            try:
+                if type(amount) not in (int, float) or not math.isfinite(amount):
+                    return None
+                total += amount
+            except OverflowError:
+                return None
+        return round(total, 2) if math.isfinite(total) else None
 
     def group_items(self, group_id: str) -> List[Dict[str, Any]]:
         with self._lock:
@@ -247,7 +280,7 @@ class LiveStore:
             return f"A{int(row['advice_id'][1:]) + 1}" if row else "A1"
 
     def record_advice(self, *, day: str = "", model: str = "", kind: str = "verbal", category: str = "其他",
-                      summary: str, rationale: str = "", group_id: str = "", plan_ids=()) -> Dict[str, Any]:
+                      summary: str, rationale: str = "", group_id: str = "", plan_ids=(), scope=None) -> Dict[str, Any]:
         if kind not in ("proposal", "verbal"):
             raise ValueError("kind 只能是 proposal 或 verbal")
         summary = str(summary or "").strip()[:120]
@@ -255,6 +288,22 @@ class LiveStore:
             raise ValueError("建议摘要不能为空")
         category = category if category in ADVICE_CATEGORIES else "其他"
         ids = list(dict.fromkeys(str(x) for x in (plan_ids or ()) if str(x)))
+        scope = scope or {}
+        # 出卡建议优先取卡本身的范围，不能沿用上一轮预读的其他计划。
+        if ids:
+            scopes = set()
+            for pid in ids:
+                try:
+                    if not re.fullmatch("Q[0-9]+", pid):
+                        continue
+                    p = json.loads((self.workspace / "plans" / f"{pid}.json").read_text("utf-8"))
+                    if isinstance(p, dict):
+                        scopes.add((p.get("account_digest"), p.get("live_plan_id"), p.get("scene")))
+                except (OSError, ValueError, TypeError):
+                    continue
+            if scopes:
+                scope = dict(zip(("account", "plan_id", "scene"), scopes.pop())) if len(scopes) == 1 else {}
+        identity = tuple(str(scope.get(key) or "") for key in ("account", "plan_id", "scene"))
         with self._lock:
             if self._closed:
                 return {}
@@ -263,9 +312,10 @@ class LiveStore:
                 now_iso = self._now_iso()
                 self._db.execute(
                     "INSERT INTO advice (advice_id, day, created_at, updated_at, model, kind, category, summary,"
-                    " rationale, group_id, plan_ids_json, status, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '')",
+                    " rationale, group_id, plan_ids_json, status, note, scope_account, scope_plan, scope_scene)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', ?, ?, ?)",
                     (aid, day or self._today(), now_iso, now_iso, str(model or ""), kind, category, summary,
-                     str(rationale or "").strip()[:300], str(group_id or ""), json.dumps(ids, ensure_ascii=False)))
+                     str(rationale or "").strip()[:300], str(group_id or ""), json.dumps(ids, ensure_ascii=False), *identity))
             return self.get_advice(aid) or {}
 
     def get_advice(self, advice_id: str) -> Optional[Dict[str, Any]]:
@@ -300,7 +350,7 @@ class LiveStore:
             if self._closed:
                 return 0
             rows = self._db.execute(
-                "SELECT * FROM advice WHERE kind = 'proposal' AND (status = 'pending'"
+                "SELECT * FROM advice WHERE kind = 'proposal' AND (status IN ('pending','failed')"
                 " OR (status = 'adopted' AND group_id LIKE 'stack-%'))").fetchall()
             for row in rows:
                 item = _advice_row(row)
@@ -314,7 +364,7 @@ class LiveStore:
                 if not linked:
                     continue
                 statuses = [r["status"] for r in linked]
-                n = len(linked)
+                n = len(ids)
                 m_exec = sum(s == "executed" for s in statuses)
                 m_rej = sum(s in ("rejected", "cancelled") for s in statuses)
                 m_fail = sum(s in ("failed", "uncertain") for s in statuses)     # 结果不确定的单也算「执行未成」，不能落到「过期」
@@ -325,12 +375,16 @@ class LiveStore:
                 if group_id.startswith("rebuild-"):
                     if m_rej:
                         new_status = "rejected"
+                        if m_exec:
+                            note = "关停已执行，新建被拒绝"
                     elif m_fail or m_skip:
                         new_status = "failed"
                         note = "关停被拦截，新建已跳过" if (m_skip and not m_exec) else "关停已执行但新建未完成"
                     elif m_exec == n:
                         new_status = "adopted"
                         note = "关停与新建均已执行"
+                    elif len(linked) < n:
+                        new_status, note = "failed", "审批单不完整，无法核实重建结果"
                     elif not unexpired_pending:
                         if m_exec:
                             new_status = "failed"
@@ -342,6 +396,8 @@ class LiveStore:
                         new_status = "adopted"
                         if n > 1:
                             note = f"全部采纳 {m_exec}/{n}" if m_exec == n else f"部分采纳 {m_exec}/{n}"
+                    elif len(linked) < n:
+                        new_status, note = "failed", "审批单不完整，无法核实执行结果"
                     elif not unexpired_pending:
                         if m_fail or m_skip:
                             new_status = "failed"
@@ -349,6 +405,8 @@ class LiveStore:
                             new_status = "rejected"
                         else:
                             new_status = "expired"
+                if item["status"] == "failed" and new_status != "adopted":
+                    continue
                 if new_status and (new_status != item["status"] or (note and note != item["note"])):
                     with self._db:
                         self._db.execute(
@@ -359,15 +417,22 @@ class LiveStore:
                         changed += 1
         return changed
 
-    def recap_advice(self, first: str, cutoff: str) -> List[Dict[str, Any]]:
+    def recap_advice(self, first: str, cutoff: str, *, scope=None) -> List[Dict[str, Any]]:
         """只读建议关联，不触发审批状态同步；旧时点看不到后来才更新的反馈。"""
         with self._lock:
             if self._closed:
                 return []
+            where, params = "", (first[:19], cutoff[:19])
+            if scope is not None:
+                identity = tuple(str(scope.get(k) or "") for k in ("account", "plan_id", "scene"))
+                if not all(identity):
+                    return []
+                where = " AND scope_account=? AND scope_plan=? AND scope_scene=?"
+                params += identity
             rows = self._db.execute(
                 "SELECT advice_id, plan_ids_json, group_id, created_at, updated_at, status FROM advice "
-                "WHERE substr(created_at,1,19) BETWEEN ? AND ? ORDER BY created_at, advice_id",
-                (first[:19], cutoff[:19])).fetchall()
+                "WHERE substr(created_at,1,19) BETWEEN ? AND ?" + where + " ORDER BY created_at, advice_id",
+                params).fetchall()
             items = []
             for r in rows:
                 item = _advice_row(r)
@@ -425,11 +490,42 @@ class LiveStore:
 
     # ---- 门状态（0600） ----
     def load_state(self) -> dict:
+        self.state_damaged = False
         try:
-            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
-            return checked_state(raw)
-        except (OSError, ValueError):
+            payload = self.state_path.read_bytes()
+        except FileNotFoundError:
             return fresh_state()
+        # 读权限、磁盘故障和备份失败一律上抛，不能把未读出的状态当成空白。
+        raw = None
+        try:
+            raw = json.loads(payload)
+            return checked_state(raw)
+        except (ValueError, OverflowError, RecursionError):
+            backup = self.state_path.with_name(f"{self.state_path.name}.corrupt-{time.time_ns()}")
+            fd = os.open(str(backup), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as out:
+                out.write(payload)
+            self.state_damaged = True
+            logging.getLogger(__name__).error("直播守护状态损坏，原件已另存 %s，请核对中断的审批", backup.name)
+        state = fresh_state()
+        if isinstance(raw, dict):
+            # 逐字段复用原校验，损坏的图片或追踪号不应连带清空游标、两个发件箱。
+            for key in (*state, "reread", "inflight"):
+                if key not in raw:
+                    continue
+                try:
+                    state[key] = checked_state({key: raw[key]}).get(key, False)
+                except (ValueError, OverflowError):
+                    if key == "inflight" and isinstance(raw[key], dict):
+                        ids = raw[key].get("ids")
+                        if isinstance(ids, list):
+                            valid = [pid for pid in ids if isinstance(pid, str) and re.fullmatch("Q[0-9]+", pid)]
+                            if valid:
+                                state[key] = {"ids": valid, "trace_id": secrets.token_hex(8)}
+                    elif key == "seen":
+                        # 已读列表不可用时必须重新建立基线，避免把旧口令当新审批。
+                        state["cursor"] = None
+        return state
 
     def save_state(self, state: dict) -> None:
         with self._lock:

@@ -203,6 +203,35 @@ def test_normal_read_failure_alerts_only_after_two_rounds(rig):
     assert len(rig.sent) == 1 and "连续 2 轮读不到" in rig.sent[0][0]
 
 
+@pytest.mark.parametrize(("stderr", "expected"), [
+    ("[IDENTITY_UNVERIFIABLE] failed ([HTTP_STATUS] 巨量千川 identity precheck: HTTP 403 — secret)", "账号校验被拒"),
+    ("[NO_SITE_TAB] no 巨量千川 tab secret", "未找到千川投放页"),
+    ("[IDENTITY_UNVERIFIABLE] secret HTTP 403", "没有结构化回包"),
+    ("[HTTP_STATUS] unrelated HTTP 403 secret", "没有结构化回包"),
+])
+def test_read_failure_explains_only_known_errors_and_uses_bound_port(rig, stderr, expected):
+    rig.engine.limits["account"]["cdp_endpoint"] = "ws://127.0.0.1:9333/private"
+    sentinel = Sentinel(rig.settings, rig.engine, rig.store, rig.notify, clock=rig.wall)
+    sentinel.state["doctor_day"] = "2026-12-08"
+    failure = sentinel.qc.DyResult(1, None, stderr)
+    rig.engine.runner = lambda argv: failure
+    for _ in range(3):
+        sentinel.tick()
+    assert len(rig.sent) == 1
+    text = rig.sent[0][0]
+    assert expected in text and "9333" in text
+    assert not any(word in text for word in ("9224", "private", "secret", "登录过期"))
+    assert not sentinel.pause_path.exists()
+    assert sentinel.qc.cli_failure(failure, "execute").extra["category"] == "parse"
+
+
+@pytest.mark.parametrize(("tab", "code", "hint"), [("none", 1, "未找到千川投放页"), ("login-page", 77, "登录页")])
+def test_doctor_distinguishes_missing_tab_from_login_page(rig, tab, code, hint):
+    rig.engine.runner = lambda argv: rig.sentinel.qc.DyResult(0, {"sites": [{"tab": tab}]})
+    report, actual = rig.engine.doctor()
+    assert actual == code and hint in report["problems"][0] and not report["account_verified"]
+
+
 def test_offline_archive_after_15_minutes_once(rig, private_file):
     rig.fake.tasks = {NOBID: nobid_task(10.0, 2)}
     rig.sentinel.tick()
@@ -347,9 +376,9 @@ def test_sentinel_poll_reuses_dashboard_when_configured(rig, tmp_path):
     seen_calls = []
     orig_snapshot = rig.engine.snapshot
 
-    def spy_snapshot(fresh=False, plan_id=None, png=None):
+    def spy_snapshot(fresh=False, plan_id=None, png=None, scene=None):
         seen_calls.append((fresh, png))
-        return orig_snapshot(fresh=fresh, plan_id=plan_id, png=png)
+        return orig_snapshot(fresh=fresh, plan_id=plan_id, png=png, scene=scene)
 
     rig.engine.snapshot = spy_snapshot
     rig.settings.dashboard_snapshot_path = ""
@@ -408,6 +437,9 @@ def test_sentinel_end_to_end_with_real_dashboard_format(rig, tmp_path):
                 "boost": [], "search": [],
             },
         }
+        account = rig.engine.limits["account"]
+        payload["meta"].update(complete=True, aavid=account["expect_aavid"], shopId=account["expect_shop_id"])
+        payload["plans"] = {"heating": []}
         dash.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         os.utime(dash, (now_ts - 15, now_ts - 15))
 
@@ -435,6 +467,16 @@ def test_sentinel_end_to_end_with_real_dashboard_format(rig, tmp_path):
     assert sent.state["session"]["off_since"] is not None
     rig.wall.t += 905
     rig.clock.at += timedelta(seconds=905)
+    write_dash(delivery="关联直播间未开播", room="Unknown")
+    sent.tick()
+    # 看板报下播，关场现读却在投，不能归档。两边均确认下播后再等完整观察期。
+    assert sent.state["session"]["off_since"] is None and not any("下播复盘" in t for t, _ in notices)
+    rig.fake.plan["status"] = {"deliveryTypeName": "LiveRoomOff", "delivery": "关联直播间未开播"}
+    advance(rig, 35)  # 等上一轮现读的缓存过期
+    write_dash(delivery="关联直播间未开播", room="Unknown")
+    sent.tick()
+    assert sent.state["session"]["off_since"] == rig.wall.t
+    advance(rig, 905)
     write_dash(delivery="关联直播间未开播", room="Unknown")
     sent.tick()
     assert sent.state["session"] is None and any("下播复盘" in t for t, _ in notices)
@@ -784,6 +826,10 @@ def test_recap_cached_dashboard_no_examples_or_repeated_samples(rig, tmp_path):
                "opsLog": [{"action": "虚构动作"}],
                "recap": {"main": {"主计划": plan, "complete": True},
                          "tasks": {"rows": [row], "complete": True, "planId": PLAN}}}
+    account = rig.engine.limits["account"]
+    payload["meta"].update(complete=True, aavid=account["expect_aavid"], shopId=account["expect_shop_id"])
+    payload["plans"] = {"heating": []}
+    payload["overviewRows"] = [{"highlight": "total", "cost": 10, "ord": 1}]
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     os.utime(path, (at.timestamp(), at.timestamp()))
     rig.sentinel.tick()

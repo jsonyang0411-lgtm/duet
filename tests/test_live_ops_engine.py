@@ -84,7 +84,8 @@ class FakeQc:
         self.heating = {"id": HEATING, "name": "加热1", "status": "running", "bid": 2.0, "budget": 200,
                         "metrics": {"stat_cost": 10, "pay_order_count": 1}}
         self.read_code = 0
-        self.execute_answer = (0, {"overall": "VERIFIED", "executed": True, "platformWrites": 1})
+        self.default_success = {"overall": "VERIFIED", "executed": True, "platformWrites": 1}
+        self.execute_answer = (0, self.default_success)
         self.execute_error = None
         self.on_read = None
 
@@ -102,7 +103,14 @@ class FakeQc:
                 self.on_read(command)
             if self.read_code:
                 return qc.DyResult(self.read_code, None, "blocked")
-            return qc.DyResult(0, {"rows": copy.deepcopy(reads[command]), "complete": True,
+            rows = copy.deepcopy(reads[command])
+            if command == "heat-tasks" and "--task" in argv:
+                wanted = argv[argv.index("--task") + 1].split(",")
+                rows = [t for t in rows if t["id"] in wanted]
+                for task in rows:
+                    if task["status"] == "running":
+                        task["status"] = {"group": "running", "code": 0}
+            return qc.DyResult(0, {"rows": rows, "complete": True,
                                   **({"planId": self.plan["id"], "plan": self.plan,
                                       "filters": {"status": {"code": 30}} if "--status" in argv else {},
                                       "day": argv[argv.index("--date")+1] if "--date" in argv else ""} if command == "heat-tasks" else {})})
@@ -127,6 +135,10 @@ class FakeQc:
         if self.execute_error:
             raise self.execute_error
         code, data = self.execute_answer
+        if command == "heat-start" and data is self.default_success:
+            task = data.get("taskId", "91000001")
+            data = {**data, "taskId": task, "plan": {"id": self.plan["id"], "scene": self.plan["scene"]},
+                    "readBack": {"lookup": "taskId", "createdId": task, "task": {"id": task}, "problems": []}}
         if command == "heat-stop" and data and data.get("overall") == "VERIFIED" and "readBack" not in data:
             tid = argv[argv.index("--task") + 1]
             data = {**data, "plan": self.plan, "readBack": {"task": {"id": tid, "status": {"group": "ended"}}}}
@@ -295,6 +307,8 @@ def test_the_card_is_kept_beside_the_plan(engine):
     ("heating_edit", {"id": HEATING, "budget": 400}, "single_budget_cap"),
 ])
 def test_prepare_limit_rejected_40(engine, fake, action, params, rule):
+    if action == "plan_roi" and "from" in params:
+        fake.plan["roiGoal"] = params["from"]
     error = refused(qc.EXIT_LIMIT_REJECTED, engine.prepare, action, params)
     assert rule in error.extra["violations"]
     assert list(engine.plans_dir.iterdir()) == []
@@ -581,8 +595,8 @@ def test_crash_after_claim_never_resends_42(engine, fake):
     ((1, {"overall": "UNCERTAIN", "platformWrites": 1}), "uncertain", qc.EXIT_ERROR_OR_UNCERTAIN, 100),
     ((1, None), "uncertain", qc.EXIT_ERROR_OR_UNCERTAIN, 100),
     ((0, {"overall": "PARTIAL", "platformWrites": 1}), "uncertain", qc.EXIT_ERROR_OR_UNCERTAIN, 100),
-    ((1, {"overall": "REFUSED", "platformWrites": 0}), "failed", qc.EXIT_ERROR_OR_UNCERTAIN, 0),
-    ((1, {"overall": "FAILED", "platformWrites": 0}), "failed", qc.EXIT_ERROR_OR_UNCERTAIN, 0),
+    ((1, {"overall": "REFUSED", "platformWrites": 0, "plan": {"id": PLAN, "scene": "uni"}}), "failed", qc.EXIT_ERROR_OR_UNCERTAIN, 0),
+    ((1, {"overall": "FAILED", "platformWrites": 0, "plan": {"id": PLAN, "scene": "uni"}}), "failed", qc.EXIT_ERROR_OR_UNCERTAIN, 0),
     ((1, {"overall": "FAILED", "platformWrites": 1}), "uncertain", qc.EXIT_ERROR_OR_UNCERTAIN, 100),
     ((79, None), "uncertain", qc.EXIT_ACCOUNT_MISMATCH, 100),
     ((76, None), "uncertain", qc.EXIT_RISK_WALL, 100),
@@ -990,7 +1004,8 @@ def test_summary_says_unknown_instead_of_zero(engine, fake):
 # ---- v2：看板热快照只读适配器 ---------------------------------------------------------------------------------------
 
 def _dashboard_payload() -> dict:
-    return {"plan": copy.deepcopy(REAL_PLAN), "heat_tasks": [_real_task(NOBID, "叠投-爵士-100-1h", "nobid", 27.0, 0, 100)],
+    return {"complete": True, "aavid": LIMITS["account"]["expect_aavid"], "shopId": LIMITS["account"]["expect_shop_id"],
+            "plan": copy.deepcopy(REAL_PLAN), "heat_tasks": [_real_task(NOBID, "叠投-爵士-100-1h", "nobid", 27.0, 0, 100)],
             "videos": copy.deepcopy(REAL_VIDEOS), "boost_tasks": [], "search_boost_tasks": [copy.deepcopy(REAL_SEARCH)],
             "heating_plans": []}
 
@@ -1383,10 +1398,9 @@ def test_engine_node_bin_and_cached_heat_task_rebuild_fields(tmp_path, fake, clo
     row = next(t for t in snap["heat_tasks"] if t["task_id"] == NOBID)
     assert (row["roi"], row["duration_hours"]) == (4.2, 1.0)
     assert "在投 1 / 总 2" in snap["summary_text"]               # 已暂停不计入「在投」
-    # 实时列表暂时查不到该任务时，回退读缓存也能拿到完整重建参数
+    # 任务已不可见，缓存即使保有原参数也不能再用于重建。
     fake.tasks = {}
-    spec = engine.inspect_task_for_rebuild(NOBID)
-    assert (spec["mode"], spec["budget_yuan"], spec["duration_hours"], spec["target_roi"]) == ("nobid", 100, 1.0, 4.2)
+    refused(qc.EXIT_USAGE, engine.inspect_task_for_rebuild, NOBID)
     plan = engine.prepare("heat_start", {"mode": "custom", "goal": "deal", "material": "live",
                                          "budget": 200, "bid": 30, "videos": ["74123456789"]})
     assert plan["dy_argv_preview"][0] == "/custom/node" and fake.executed() == []
@@ -1398,7 +1412,9 @@ def _real_qianchuan_dashboard_payload(updated_iso: str, *, plan_id: str = PLAN,
                                       delivery: str = "投放中", room: str = "Living") -> dict:
     return {
         "meta": {
-            "day": "2026-12-10",
+            "day": datetime.fromtimestamp(qc._parse_iso_ts(updated_iso) or 0, qc.BEIJING).date().isoformat(),
+            "aavid": LIMITS["account"]["expect_aavid"], "shopId": LIMITS["account"]["expect_shop_id"],
+            "complete": True,
             "updatedAt": updated_iso,
             "updatedTime": "00:00:01",                            # 故意给错本地时间：断言绝不用它算新鲜度
             "planId": plan_id,
@@ -1506,6 +1522,7 @@ def _real_qianchuan_dashboard_payload(updated_iso: str, *, plan_id: str = PLAN,
                  "ctr": 9.93, "ord": 2, "gmv": 128, "roi": 3.96},
             ],
         },
+        "plans": {"heating": []},
         "opsLog": [],
         "mainCostTimeline": [],
     }
@@ -1618,7 +1635,7 @@ def test_dashboard_overall_plan_survives_engine_format_dashboard_roundtrip(tmp_p
         overallMarketing={"roi": 12.5, "costYuan": 3000.0, "settleAmountYuan": 37500.0})
     dash = tmp_path / "engine-format.json"
     now_ts = clock().timestamp()
-    _write_dashboard(dash, {"plan": first["plan"], "heat_tasks": first["heat_tasks"]}, mtime=now_ts - 10)
+    _write_dashboard(dash, first, mtime=now_ts - 10)
     loaded = qc._load_dashboard_snapshot(dash, 150, now_ts=now_ts)
     assert loaded is not None
     plan = loaded["plan"]
@@ -2100,6 +2117,10 @@ def test_overall_live_write_roundtrip(engine, fake, action, params, command):
     if command in ("heat-start", "boost-start"):
         fake.execute_answer[1]["taskId"] = "90000123"
     receipt = approve(engine, card)["receipt"]
+    if command == "heat-stop":
+        i = preview.index("--aavid")
+        preview = [*preview[:i], "--expect-orders", "0", "--expect-status", "0",
+                   "--expect-scene", "overall", "--max-read-age-sec", "15", *preview[i:]]
     assert fake.executed() == [[*preview, "--execute"]]
     assert "乘方·大计划 " + PLAN in receipt
     if command in ("heat-start", "boost-start"):

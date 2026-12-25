@@ -12,10 +12,15 @@ from .recap_report import count, fmt, cell
 from .recap_observed import SOURCES
 
 
-def fold_actions(ledger, session, cutoff, plans, approvals):
+def fold_actions(ledger, session, cutoff, plans, approvals, *, frames=(), require_account=False):
     """先按事件可见时刻截断，再按 Q 单折叠。补核仍沿用最初执行时间。"""
     events = defaultdict(list)
     cutoff = stamp(cutoff)
+    anchors = {f[k] for f in frames if f["kind"] == "main" for k in ("anchor", "anchor_key") if f.get(k)}
+    if session.get("anchor"):
+        anchors.add(session["anchor"])
+    owned = {row["id"] for f in frames if f["kind"] == "heating" for row in f["rows"]
+             if row.get("id") and anchors.intersection((row.get("anchor"), row.get("anchor_key")))}
     for entry in ledger:
         q = entry["plan_id"]
         plan = plans.get(q, {})
@@ -23,14 +28,28 @@ def fold_actions(ledger, session, cutoff, plans, approvals):
         known = stamp(entry.get("reviewed_at") or entry["at"])
         if not session["first"][:19] <= at <= session.get("end", cutoff) or known > cutoff:
             continue
-        if plan.get("account_digest") and plan["account_digest"] != session["account"]:
+        accounts = {r["account_digest"] for r in (entry, plan) if r.get("account_digest")}
+        heating = entry["action"].startswith("heating_")
+        # 线上账本必须能证明账号。离线回放旧版已归档的 Q 单时仍核对所有可见身份。
+        if accounts and accounts != {session["account"]}:
             continue
-        if plan.get("live_plan_id") and plan["live_plan_id"] != session["plan_id"]:
+        if not accounts and (require_account or heating or entry.get("digest")):
             continue
-        if entry.get("live_plan_id", plan.get("live_plan_id")) != session["plan_id"]:
-            if not (entry["action"].startswith("heating_") and not entry.get("live_plan_id")):
+        live_ids = {r["live_plan_id"] for r in (entry, plan) if r.get("live_plan_id")}
+        if live_ids and live_ids != {session["plan_id"]}:
+            continue
+        if not live_ids:
+            if not heating:
                 continue
-        if entry.get("scene") and session.get("scene") and entry["scene"] != session["scene"]:
+            args = (plan.get("calls") or [(None, [])])[0][1]
+            anchor = dict(zip(args, args[1:])).get("--aweme")
+            targets = {str(t["id"]) for t in plan.get("targets", [])}
+            targets.update(str(r["task_id"]) for r in entry.get("results", []) if r.get("task_id"))
+            if anchor and anchor not in anchors:
+                continue
+            if not anchor and not (targets and targets <= owned):
+                continue
+        if session.get("scene") and any(r.get("scene") and r["scene"] != session["scene"] for r in (entry, plan)):
             continue
         events[q].append((known, entry))
     result = []
@@ -71,7 +90,7 @@ def fold_actions(ledger, session, cutoff, plans, approvals):
     return sorted(result, key=lambda a: a["at"])
 
 
-def facts(engine, store, session, cutoff):
+def facts(engine, store, session, cutoff, *, frames=()):
     ledger = engine.ledger_rows()
     plans, approvals = {}, {}
     for row in ledger:
@@ -87,8 +106,8 @@ def facts(engine, store, session, cutoff):
                 plans[pid] = plan
         if store:
             approvals[pid] = store.get(pid) or {}
-    actions = fold_actions(ledger, session, cutoff, plans, approvals)
-    advice = store.recap_advice(session["first"][:19], cutoff) if store else []
+    actions = fold_actions(ledger, session, cutoff, plans, approvals, frames=frames, require_account=True)
+    advice = store.recap_advice(session["first"][:19], cutoff, scope=session) if store else []
     return actions, advice
 
 
@@ -224,10 +243,13 @@ def evaluate(actions, advice, frames):
                                 f"{count(delta['orders'])} 单，每分钟 {fmt(delta['orders_per_min'])} 单，"
                                 f"支付 ROI {fmt(delta['pay_roi'])}，净成交额变化 {fmt(delta['net'])} 元，"
                                 f"支付单成本 {fmt(delta['cpa'])} 元，净单成本 {fmt(delta['net_cpa'])} 元")
+                    if delta.get("net_fell"):
+                        specific += "，净值回落，可能含退款"
                     lines.append(f"  - {name} · {delta['seconds']:.1f} 秒内增量 {fmt(delta['cost'])} 元，"
                                  f"每分钟 {fmt(delta['cost_per_min'])} 元，{specific}。"
                                  f"同期其他动作 {concurrent}。")
     if advice:
+        lines.append("审批记录为读表时的状态，不代表操作当时的状态。")
         lines += ["", "| 建议 | 运营反馈 | 执行结果 | 可观察结果 | 评价限制 |", "|---|---|---|---|---|"]
         by_id = {a["q"]: a for a in actions}
         for item in advice:
@@ -235,6 +257,8 @@ def evaluate(actions, advice, frames):
             cards = item.get("approvals", {})
             states = [q + (" 审批记录 " + cards[q]["status"] if q in cards else "") + " " +
                       by_id.get(q, {}).get("state", "未见执行") for q in ids]
+            if cards and item.get("approvals_at"):
+                states.append("读表时间 " + item["approvals_at"])
             results = [c["evaluation"] for q in ids for c in by_id.get(q, {}).get("children", [])]
             feedback = {"adopted": "已采纳", "pending": "未反馈", "rejected": "未采纳",
                         "expired": "已过期", "failed": "未完成"}.get(item["status"], item["status"])

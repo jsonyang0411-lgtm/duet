@@ -10,10 +10,16 @@
 import { taskNumbers } from './task-numbers.mjs';
 import { realOperations } from './ops-log.mjs';
 import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { networkInterfaces } from 'node:os';
+import { isIPv4 } from 'node:net';
+import { request } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { canArchive } from './snapshot-integrity.mjs';
 import { mergePreviousVideoRows } from './video-utils.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -21,6 +27,7 @@ const DATA_DIR = process.env.DASHBOARD_DATA_DIR ? path.resolve(process.env.DASHB
 const DAILY_DIR = path.join(DATA_DIR, 'daily');
 const LIVE_PATH = path.join(DATA_DIR, 'live.json');
 const LOGS_PATH = path.join(DATA_DIR, 'ops-log.json');
+const WORKSPACE = process.env.LIVE_OPS_WORKSPACE || (process.platform === 'win32' ? 'C:/live-ops-workspace' : '');
 
 fs.mkdirSync(DAILY_DIR, { recursive: true });
 
@@ -28,7 +35,11 @@ fs.mkdirSync(DAILY_DIR, { recursive: true });
 const PLAN_ID_ENV = process.env.QC_PLAN_ID || '';
 const DY_DIR = process.env.DY_ENGINEERING_DIR || path.resolve(process.env.HOME || process.env.USERPROFILE || '', 'Douyin-engineering');
 const CDP_ENDPOINT = process.env.DY_CDP_ENDPOINT || 'http://127.0.0.1:9333';
-const INTERVAL_SEC = Number(process.env.QC_POLL_SECONDS || 90);
+// 超过 Node 定时器上限也会被压缩到约 1 毫秒，必须在排程前排除。
+const configuredInterval = Number(process.env.QC_POLL_SECONDS ?? 90);
+const INTERVAL_SEC = Number.isFinite(configuredInterval) && configuredInterval >= 1 &&
+  configuredInterval * 1000 <= 2_147_483_647 ? configuredInterval : 90;
+if (INTERVAL_SEC !== configuredInterval) warn('QC_POLL_SECONDS 超出有效范围，采集间隔已恢复为 90 秒');
 const STOP_CODES = new Set([76, 77, 79]);
 const REMOTE_INGEST_URL = process.env.REMOTE_INGEST_URL || '';
 const INGEST_TOKEN = process.env.INGEST_TOKEN || '';
@@ -77,10 +88,10 @@ function parseJsonLoose(text) {
 }
 
 // 同一轮所有查询固定使用相同的身份预期，显式环境变量（包括空值）交给 CLI 校验。
-function dyEnvironment() {
+function dyEnvironment(account) {
   const env = { ...process.env, DY_CDP_ENDPOINT: CDP_ENDPOINT };
-  if (process.platform !== 'win32') return env;
-  const account = readJsonFile('C:/live-ops-workspace/limits.json')?.account;
+  if (!WORKSPACE) return env;
+  if (!account) warn('未读到 LiveOps 账户配置，请核对 LIVE_OPS_WORKSPACE，缺少身份的快照不会用于机器人查数');
   if (account?.cdp_endpoint?.replace(/\/$/, '') === CDP_ENDPOINT.replace(/\/$/, '')) {
     env.DY_EXPECT_AAVID ??= account.expect_aavid ?? '';
     env.DY_EXPECT_SHOP_ID ??= account.expect_shop_id ?? '';
@@ -181,11 +192,21 @@ function chaseTitleLookup(rows) {
   return id => labels.get(id) || '素材' + id.slice(-4);
 }
 
-function materialKnown(row) {
+// 只判断本轮有效挂载。保留原始失效记录，不能从任务名推断，也不能把历史消耗全算给剩下的视频。
+function currentMaterials(row) {
   const mats = row.materials;
-  if (row.materialsComplete === false || !Array.isArray(mats) || !mats.length || mats.some(m => !m || m.invalid)) return false;
-  return mats.every(m => m.kind === 'room') ||
-    mats.every(m => m.kind === 'video' && typeof m.materialId === 'string' && /^\d+$/.test(m.materialId));
+  if (row.materialsComplete === false || !Array.isArray(mats) || !mats.length ||
+      mats.some(m => !m || (m.invalid !== undefined && typeof m.invalid !== 'boolean'))) return [];
+  const current = mats.filter(m => m.invalid !== true);
+  if (current.length < mats.length) {
+    const metrics = row.metrics || {};
+    const { cost, ord, gmv } = assistMetrics(metrics);
+    const net = metricNumber(metrics.total_order_settle_amount_for_roi2_1h_assist);
+    if (current.some(m => m.invalid !== false) || cost !== 0 || ord !== 0 || gmv !== 0 || (net != null && net !== 0)) return [];
+  }
+  return current.every(m => m.kind === 'room') ||
+    current.every(m => m.kind === 'video' && typeof m.materialId === 'string' && /^[1-9]\d*$/.test(m.materialId))
+    ? current : [];
 }
 
 function add(a, b) {
@@ -209,11 +230,11 @@ function assistMetrics(m) {
   return { cost, show, clk, ord, gmv, ctr: show > 0 ? ratio(clk, show, 100) : null };
 }
 
-function classifyHeat(row, materialsComplete) {
+function classifyHeat(row, current) {
   if (row.mode?.code === 0 || row.mode?.name === '控成本追投') return '控本';
   if ((row.name || '').includes('铺底')) return '铺底';
-  if (!materialsComplete) return '放量·素材未知';
-  return row.materials[0].kind === 'room' ? '放量·画面' : '叠投';
+  if (!current.length) return '放量·素材未知';
+  return current[0].kind === 'room' ? '放量·画面' : '叠投';
 }
 
 // 两套合计尚未对齐时，单独提供明细差额给看板，正式成交和复盘数据保持原口径。
@@ -352,10 +373,9 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
   const day = uni?.window?.start || new Date(now.getTime() + 8 * 3600000).toISOString().slice(0, 10);
   const timeText = now.toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
-  // 停播无消耗时不查视频，按日报原计划定位，不能从当前列表顺序推断归属。
+  // 停播空轮只沿用同账号的本机记录。日档不带身份，切换账号后不能用它补视频。
   const rows = allPlanRows(uni);
-  const previousReport = !planId && !videos?.complete
-    ? readJsonFile(path.join(DAILY_DIR, `${day}.json`)) ?? prevLive : prevLive;
+  const previousReport = !planId && !videos?.complete ? lastPoll : prevLive;
   const prior = previousReport?.meta;
   const priorVideoPlan = prior?.day === day && (prior.videoPlanId || prior.planId);
   const mainRow = rows.find(r => String(r.id) === (planId || priorVideoPlan)) || rows[0] || {};
@@ -404,7 +424,8 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
     const nroi = metricNumber(m.total_prepay_and_pay_settle_roi2_1h_assist);
     const cpm = show > 0 ? ratio(cost, show, 1000) : null;
     const materialsComplete = r.materialsComplete;
-    const cat = classifyHeat(r, materialsComplete);
+    const current = currentMaterials(r);
+    const cat = classifyHeat(r, current);
     const isRunning = r.status?.group === 'running';
 
     // 规则预警标记
@@ -427,7 +448,7 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
       flagLevel = 'good';
     }
 
-    const mats = materialsComplete ? r.materials.filter(x => x.kind === 'video') : [];
+    const mats = current.filter(x => x.kind === 'video');
     const item = {
       id: r.id,
       shortNo: numbers.get(String(r.id)) ?? null,
@@ -462,12 +483,12 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
     cs.cost = add(cs.cost, cost);
     cs.ord = add(cs.ord, ord);
     cs.gmv = add(cs.gmv, gmv);
-    cs.netGmv = add(cs.netGmv, item.netGmv ?? (nroi != null && cost != null ? nroi * cost : null));
+    cs.netGmv = add(cs.netGmv, item.netGmv);
     if (isRunning) cs.running.push(item);
     else cs.ended.push(item);
 
     // 按视频素材 ID 聚合追投展示与点击，用于短视频追投报表
-    if (mats.length === 1) {
+    if (mats.length === 1 && r.materials.length === 1) {
       const mid = String(mats[0].materialId);
       const cur = assistByMaterial.get(mid) || { show: 0, clk: 0, cost: 0, ord: 0, gmv: 0, netGmv: 0 };
       for (const key of Object.keys(cur)) cur[key] = add(cur[key], item[key]);
@@ -578,7 +599,7 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
 
     const videoRow = (cost, show, clk, ord, gmv, netGmv, watch = null) => ({
       ...videoScope(r), materialId: mid, title, cost, show, clk, click: clk, watch, ord, gmv, netGmv,
-      share: ratio(cost, totalCost, 100),
+      share: ratio(cost, totalCost, 100), payRoi: cost > 0 ? ratio(gmv, cost) : null,
       cpm: ratio(cost, show, 1000), ctr: ratio(clk, show, 100), cpa: ratio(cost, ord), roi: ratio(netGmv, cost),
     });
     // 显式零保留，未知不按零筛掉。追投明细优先采用素材报表原值。
@@ -686,7 +707,7 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
   const hourlyRatio = Array.isArray(prevLive?.hourlyRatio) ? prevLive.hourlyRatio.filter((p) => p.hour !== '当前') : [];
   const curHourLabel = timeText.slice(0, 2) + ':00';
   const curRatio = ratio(basicCost, totalCost, 100);
-  if (totalCost !== null && now.getMinutes() <= 5 && !hourlyRatio.some((p) => p.hour === curHourLabel)) {
+  if (totalCost !== null && Number(timeText.slice(3, 5)) <= 5 && !hourlyRatio.some((p) => p.hour === curHourLabel)) {
     hourlyRatio.push({ hour: curHourLabel, basicCost, totalCost, ratio: curRatio });
   }
   if (totalCost !== null) hourlyRatio.push({ hour: '当前', basicCost, totalCost, ratio: curRatio });
@@ -795,6 +816,10 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
 
   // 无场次标签的旧流水沿用上次快照的场次，不能带到新场。
   const existing = readJsonFile(LOGS_PATH);
+  if (!Array.isArray(existing) && fs.existsSync(LOGS_PATH)) {
+    fs.renameSync(LOGS_PATH, LOGS_PATH + '.corrupt-' + randomUUID());
+    warn('操作流水格式错误，已保留原文件并从本轮重新记录');
+  }
   const priorScope = lastPoll ? Object.fromEntries(Object.keys(scope).map(key => [key, lastPoll.meta?.[key] || ''])) : scope;
   const logs = realOperations(existing).map(item => item.day ? item : { ...priorScope, ...item });
   if (sameSession && planId && prevLive.meta.roi2Goal && mainRow.roi2Goal && prevLive.meta.roi2Goal !== mainRow.roi2Goal) {
@@ -802,9 +827,9 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
       text: `大计划 ROI 目标调整：${prevLive.meta.roi2Goal} → ${mainRow.roi2Goal}` });
   }
   const opsLog = logs.filter(sameScope).map(({ time, type, text }) => ({ time, type, text }));
-  if ((Array.isArray(existing) || !fs.existsSync(LOGS_PATH)) && JSON.stringify(existing) !== JSON.stringify(logs)) {
-    fs.writeFileSync(LOGS_PATH, JSON.stringify(logs, null, 2));
-  }
+  // 活跃流水保留最近 5000 条，旧流水单独归档，避免每次采集反复重写历史。
+  if (logs.length > 5000) save(path.join(DATA_DIR, 'ops-history-' + randomUUID() + '.json'), logs.splice(5000));
+  if (!Array.isArray(existing) || JSON.stringify(existing) !== JSON.stringify(logs)) save(LOGS_PATH, logs);
 
   const mainPlans = rows.map((r) => ({
     id: String(r.id || ''),
@@ -911,10 +936,16 @@ function buildSnapshot({ uni, heat, videos, search, boost, heating, planId, numb
 }
 
 // 拒绝残缺分页、错计划和错日数据。任务清单完整性与素材明细是否齐全分别判定。
+function incompleteScope(answer) {
+  const present = value => Array.isArray(value) ? value.length !== 0 : !!value;
+  return answer.error || answer.status === 'error' || answer.readToEnd === false || answer.totalExceeded ||
+    present(answer.duplicateIds) || present(answer.filterIds) || present(answer.filters?.taskIds) ||
+    present(answer.moduleErrors) || answer.statsMissing || answer.statsMapMissing || (answer.notes != null && (!Array.isArray(answer.notes) ||
+      answer.notes.some(note => present(note?.moduleErrors) || note?.statsMissing)));
+}
+
 function validList(answer, key = 'id') {
-  if (answer?.complete !== true || !Array.isArray(answer.rows) || answer.readToEnd === false ||
-      answer.totalExceeded || answer.duplicateIds?.length || answer.moduleErrors?.length || answer.statsMapMissing ||
-      answer.notes?.some(note => note.moduleErrors || note.statsMissing)) return false;
+  if (answer?.complete !== true || !Array.isArray(answer.rows) || incompleteScope(answer)) return false;
   const ids = answer.rows.map(row => row?.[key] && String(row[key]));
   return ids.every(Boolean) && new Set(ids).size === ids.length &&
     (answer.total == null || answer.total === ids.length) && answer.returned === ids.length;
@@ -922,7 +953,7 @@ function validList(answer, key = 'id') {
 
 function validatePlans(uni) {
   const expected = new Set(['uni/custom', 'uni/nobid', 'overall/custom', 'overall/nobid']);
-  if (uni?.complete !== true || !Array.isArray(uni.listings) || !uni.window?.start || uni.window.start !== uni.window.end ||
+  if (uni?.complete !== true || incompleteScope(uni) || !Array.isArray(uni.listings) || !uni.window?.start || uni.window.start !== uni.window.end ||
       !uni.listings.every(l => expected.delete(l.scene + '/' + l.bid) && validList(l) &&
         l.rows.every(r => (!r.scene || r.scene === l.scene) &&
           (r.smartBidType == null || r.smartBidType === (l.bid === 'nobid' ? 7 : 0)))) || expected.size) {
@@ -947,6 +978,7 @@ async function readSection(env, args, day, plan) {
   const data = await runDy([...args, '--date', day], env);
   const video = args[0] === 'plan-live-videos';
   if (plan && data.plan && (
+      (data.plan.id != null && String(data.plan.id) !== planId) ||
       (data.plan.awemeId != null && plan.aweme?.id != null && String(data.plan.awemeId) !== String(plan.aweme.id)) ||
       (data.plan.adlabScene != null && data.plan.adlabScene !== (plan.scene === 'overall' ? 1 : 0)) ||
       (data.plan.smartBidType != null && data.plan.smartBidType !== (plan.bid === 'nobid' ? 7 : 0)))) {
@@ -960,28 +992,30 @@ async function readSection(env, args, day, plan) {
 }
 
 // 复盘只读平台原值，不使用展示层的补零、估算、旧视频行或操作示例。只保留在本地采集文件。
-function recapInputs(raw, planId) {
+function recapInputs(raw, planId, account) {
   const pick = (row, fields) => Object.fromEntries(fields.map(k => [k, row[k]]));
   const plan = allPlanRows(raw.uni).find(r => String(r.id) === String(planId));
   if (!plan) return null;
   const output = {
     hourly: raw.hourly,
-    main: { 主计划: pick(plan, ['id', 'scene', 'bid', 'smartBidType', 'aweme', 'room', 'stats', 'status', 'roi2Goal', 'budgetYuan', 'dailyDeliveryHours', 'dailyDeliverySeconds']),
+    main: { ...account, 主计划: pick(plan, ['id', 'name', 'scene', 'bid', 'smartBidType', 'aweme', 'room', 'stats', 'status', 'roi2Goal', 'budgetYuan', 'dailyDeliveryHours', 'dailyDeliverySeconds']),
       readAt: raw.uni.readAt, window: raw.uni.window, complete: raw.uni.complete === true },
   };
   for (const [kind, data] of Object.entries({ tasks: raw.heat, boost: raw.boost, search: raw.search,
     videos: raw.videos, heating: raw.heating })) {
     const rows = (data.rows || []).map(row => {
-      const fields = kind === 'videos' ? ['materialId', 'videoId', 'title', 'productId', 'status', 'overall']
+      const fields = kind === 'videos' ? ['materialId', 'videoId', 'title', 'productId', 'status', 'videoType', 'overall', 'basic', 'assist', 'uploadTime', 'createTime']
         : ['id', 'name', 'status', 'mode', 'goal', 'materials', 'materialsComplete', 'createTimeText', 'createTime',
-          'startTimeText', 'endTimeText', 'budgetYuan', 'bidYuan', 'ecpRoi2Goal', 'anchor'];
+          'startTime', 'endTime', 'startTimeText', 'endTimeText', 'durationHours', 'durationSeconds',
+          'budgetYuan', 'bidYuan', 'ecpRoi2Goal', 'roi2Goal', 'anchor'];
       const metrics = Object.fromEntries(Object.entries(row.metrics || {}).filter(([key]) =>
-        /^(stat_cost|total_pay_order_count|total_pay_order_gmv_include_coupon|total_order_settle_amount|total_order_settle_count|total_prepay_and_pay_settle_roi2)|^(cost|show|effectiveViewCount)$/.test(key))
-        .map(([key, value]) => [key, value?.known === false || value?.estimated ? null : metricNumber(value)]));
+        /^(stat_cost|total_pay_order_count|total_pay_order_gmv_include_coupon|total_order_settle_amount|total_order_settle_count|total_prepay_and_pay_(order|settle)_roi2|show_cnt|click_cnt|live_(show|click|watch)_count|cpm|ctr)|^(cost|show|effectiveViewCount)$/.test(key))
+        .map(([key, value]) => [key, metricNumber(value)]));
       return { ...pick(row, fields), metrics };
     });
     output[kind] = { ...pick(data, ['readAt', 'complete', 'day', 'date', 'planId', 'window', 'filters', 'all_status',
-        'materialsComplete', 'missingMaterialIds', 'statsMapMissing', 'readToEnd', 'duplicateIds', 'totalExceeded', 'total', 'returned']),
+        'materialsComplete', 'missingMaterialIds', 'filterIds', 'moduleErrors', 'notes', 'statsMapMissing',
+        'readToEnd', 'duplicateIds', 'totalExceeded', 'total', 'returned']),
       rows, liveRoom: data.liveRoom && { overall: data.liveRoom.overall } };
   }
   return output;
@@ -1036,9 +1070,9 @@ async function planInputs({ uni, plan, sharedHeating, fromDir, env }) {
       ? path.join(fromDir, 'plans', String(plan.id)) : fromDir;
     const answer = readJsonFile(path.join(dir, key + '.json')) || {};
     // 历史夹具可以没有完整性字段，不能接受标明缺页、重复或错计划的结果。
-    if ((answer.planId && String(answer.planId) !== String(plan?.id)) ||
-        (key !== 'videos' && answer.complete === false) || answer.readToEnd === false || answer.totalExceeded ||
-        answer.duplicateIds?.length || (answer.total != null && answer.total !== answer.rows?.length) ||
+    if (incompleteScope(answer) || (answer.planId && String(answer.planId) !== String(plan?.id)) ||
+        (key !== 'videos' && answer.complete === false) ||
+        (answer.total != null && answer.total !== answer.rows?.length) ||
         (answer.returned != null && answer.returned !== answer.rows?.length)) throw new Error(key + ' 范围不符或列表不完整');
     return answer;
   }));
@@ -1064,8 +1098,8 @@ async function planInputs({ uni, plan, sharedHeating, fromDir, env }) {
   }
   if (plan?.scene === 'overall') raw.hourly = hourlySection(raw.videos, day, fromDir);
   // 定向补查仍未返回素材的任务必须保留原始挂载证据，展示和复盘按同一标记隔离。
-  const missing = new Set(raw.heat.missingMaterialIds || []);
-  for (const row of raw.heat.rows || []) row.materialsComplete = !missing.has(row.id) && materialKnown(row);
+  const missing = new Set((raw.heat.missingMaterialIds || []).map(String));
+  for (const row of raw.heat.rows || []) row.materialsComplete = !missing.has(String(row.id)) && currentMaterials(row).length > 0;
   raw.heat.materialsComplete = !raw.heat.status && raw.heat.materialsComplete !== false && !missing.size &&
     (raw.heat.rows || []).every(row => row.materialsComplete);
   return raw;
@@ -1142,44 +1176,86 @@ function restoreSections(snapshot, previous, lastPoll, recap, previousRecap) {
   }
 }
 
-async function publish(snap) {
-  if (snap.meta.complete && REMOTE_INGEST_URL && INGEST_TOKEN) {
-    try {
-      const resp = await fetch(REMOTE_INGEST_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Encoding': 'gzip',
-          Authorization: `Bearer ${INGEST_TOKEN}`,
-        },
-        body: gzipSync(JSON.stringify(snap)),
-        signal: AbortSignal.timeout(15000),
+// Windows 已有内网看板经 Tailscale 加密传送。必须同时核对在线对端和本机网卡，不能只认地址段。
+async function tunnelSource(host) {
+  if (process.platform !== 'win32' || !isIPv4(host)) return null;
+  const exe = path.join(process.env.ProgramFiles || 'C:/Program Files', 'Tailscale', 'tailscale.exe');
+  const { stdout } = await promisify(execFile)(exe, ['status', '--json'], { timeout: 4000, windowsHide: true });
+  const state = JSON.parse(stdout.replace(/^\uFEFF/, ''));
+  if (state.BackendState !== 'Running' || state.Self?.Online !== true ||
+      !Object.values(state.Peer || {}).some(peer => peer?.Online === true &&
+        Array.isArray(peer.TailscaleIPs) && peer.TailscaleIPs.includes(host))) return null;
+  const addresses = Object.entries(networkInterfaces()).filter(([name]) => /^Tailscale\b/i.test(name))
+    .flatMap(([, entries]) => entries.map(e => e.address));
+  return Array.isArray(state.Self.TailscaleIPs) &&
+    state.Self.TailscaleIPs.find(ip => isIPv4(ip) && addresses.includes(ip));
+}
+
+async function sendSnapshot(url, snap) {
+  if (url.username || url.password || !['http:', 'https:'].includes(url.protocol)) return null;
+  if (url.protocol === 'http:' && url.hostname === 'localhost') url.hostname = '127.0.0.1';
+  const secure = url.protocol === 'https:' || ['127.0.0.1', '[::1]'].includes(url.hostname);
+  const source = secure ? null : await tunnelSource(url.hostname);
+  if (!secure && !source) return null;
+  const body = gzipSync(JSON.stringify(snap));
+  const options = {
+    method: 'POST', signal: AbortSignal.timeout(15000),
+    headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip', Authorization: `Bearer ${INGEST_TOKEN}` },
+  };
+  if (source) {
+    // 使用字面 IP、指定隧道源地址、每轮新建连接，绝不跟随重定向。
+    return new Promise((resolve, reject) => {
+      const req = request(url, { ...options, localAddress: source, agent: false }, res => {
+        res.resume();
+        resolve(res.statusCode);
       });
-      if (!resp.ok) {
-        const errText = await resp.text();
-        console.error(`[远程推送失败] HTTP ${resp.status}: ${errText}`);
-      } else {
-        console.log('[远程推送成功]');
-      }
-    } catch (e) {
-      console.error(`[远程推送异常] ${e.message}`);
-    }
+      req.on('error', reject);
+      req.end(body);
+    });
+  }
+  const res = await fetch(url, { ...options, body, redirect: 'error' });
+  await res.body?.cancel();
+  return res.status;
+}
+
+async function publish(snap) {
+  if (!snap.meta.complete || !REMOTE_INGEST_URL || !INGEST_TOKEN) return;
+  try {
+    const status = await sendSnapshot(new URL(REMOTE_INGEST_URL), snap);
+    if (!status) warn('已拒绝未加密的远程推送，请核对 HTTPS 或 Tailscale 链路');
+    else if (status < 200 || status >= 300) warn(`远程推送失败，HTTP ${status}`);
+    else console.log('[远程推送成功]');
+  } catch {
+    warn('远程推送异常，请检查目标地址和传输链路');
   }
 }
 
 function save(file, data) {
-  fs.writeFileSync(file + '.tmp', JSON.stringify(data));
-  fs.renameSync(file + '.tmp', file);
+  const tmp = file + '.' + randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(data), { flag: 'wx' });
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
 }
 
 async function collect(fromDir) {
-  const env = fromDir ? null : dyEnvironment();
+  const workspaceAccount = !fromDir && WORKSPACE ? readJsonFile(path.join(WORKSPACE, 'limits.json'))?.account : null;
+  const env = fromDir ? null : dyEnvironment(workspaceAccount);
   const uni = fromDir ? readJsonFile(path.join(fromDir, 'uni.json')) || {} : await runDy(PLAN_LIST_ARGS, env);
   if (!fromDir || uni.complete === true) validatePlans(uni);
   const rows = allPlanRows(uni);
   const id = resolvePlanId(rows);
   const selected = rows.find(r => String(r.id) === id);
-  const lastPoll = readJsonFile(LIVE_PATH);
+  // 生产读取只认本轮 CLI 强校验过的身份。回放不从环境变量冒领归属，身份只写本机复盘。
+  const account = fromDir ? { aavid: uni.aavid, shopId: uni.shopId }
+    : { aavid: env.DY_EXPECT_AAVID, shopId: env.DY_EXPECT_SHOP_ID };
+  const previousPoll = readJsonFile(LIVE_PATH);
+  const previousAccount = previousPoll?.recap?.main ?? previousPoll?.recapAccount;
+  const sameAccount = ['aavid', 'shopId'].every(key => typeof account[key] === 'string' &&
+    account[key].trim() !== '' && previousAccount?.[key] === account[key]);
+  const lastPoll = sameAccount ? previousPoll : null;
   const day = uni.window?.start;
   const prior = lastPoll?.meta.day === day ? lastPoll : null;
   const plans = [selected];
@@ -1191,8 +1267,10 @@ async function collect(fromDir) {
     }
   }
 
-  const numbers = process.platform === 'win32' && !fromDir
-    ? taskNumbers(file => readJsonFile(path.join('C:/live-ops-workspace', file)), new Date())
+  // 显式切换账户查询时不能把原工作区的短号挂到另一家店铺。
+  const numbers = workspaceAccount && account.aavid && account.shopId &&
+      account.aavid === workspaceAccount.expect_aavid && account.shopId === workspaceAccount.expect_shop_id
+    ? taskNumbers(file => readJsonFile(path.join(WORKSPACE, file)), new Date(uni.readAt || Date.now()))
     : new Map();
   const planSnapshots = {};
   const recaps = {};
@@ -1211,7 +1289,7 @@ async function collect(fromDir) {
     snap.meta.sections = sectionStates(raw, previous, prior);
     snap.meta.complete = !fromDir || Object.values(raw).every(r => r.status === 'unsupported' ||
       (r.complete === true && Number.isFinite(Date.parse(r.readAt))));
-    const recap = recapInputs(raw, planId);
+    const recap = recapInputs(raw, planId, account);
     restoreSections(snap, previous, prior, recap, previousRecap);
     if (plan) {
       const { plans: shared, ...detail } = snap;
@@ -1225,13 +1303,55 @@ async function collect(fromDir) {
     throw new Error('数据不全或早于当前读数，保留上次完整快照');
   }
   const snap = { ...current, planSnapshots, daySummaries: summarizeDay(current, prior) };
-  save(LIVE_PATH, { ...snap, recap: recaps[id] || null, recaps });
-  save(path.join(DAILY_DIR, snap.meta.day + '.json'), snap);
+  // 停播无主计划时也保留本机账号证据，连续空轮不能依赖两个缺失的账号相等。
+  save(LIVE_PATH, { ...snap, recap: recaps[id] || null, recaps, recapAccount: recaps[id] ? undefined : account });
+  if (canArchive(snap)) save(path.join(DAILY_DIR, snap.meta.day + '.json'), snap);
   console.log(`[${snap.meta.updatedTime}] 快照已更新: ${snap.meta.day} | 整体 ${snap.meta.cost} | 计划明细 ${Object.keys(planSnapshots).length} 条`);
   if (!fromDir) await publish(snap);
 }
 
+// 单文件原子替换已防半写，同目录的两个采集进程还需要避免相互覆盖流水和快照。
+function lockCollector() {
+  const dir = path.join(DATA_DIR, '.collector.lock');
+  const busy = new Error('已有采集进程占用数据目录，本轮不写入');
+  if (fs.existsSync(dir)) {
+    const owners = fs.readdirSync(dir);
+    if (!owners.length) {
+      // 兼容旧版在创建目录和写进程号之间退出留下的空锁。
+      if (Date.now() - fs.statSync(dir).mtimeMs < 60000) throw busy;
+    } else {
+      const [owner] = owners;
+      if (owners.length !== 1 || !/^[1-9]\d*$/.test(owner)) throw busy;
+      try {
+        process.kill(Number(owner), 0);
+        throw busy;
+      } catch (error) {
+        if (error.code !== 'ESRCH') throw busy;
+      }
+      fs.unlinkSync(path.join(dir, owner));
+    }
+    // 新持有者的锁目录始终非空，并发回收不会误删它。
+    fs.rmdirSync(dir);
+  }
+  const staging = fs.mkdtempSync(dir + '.');
+  const pidFile = path.join(staging, String(process.pid));
+  try {
+    fs.writeFileSync(pidFile, '', { flag: 'wx' });
+    fs.renameSync(staging, dir);
+  } catch (err) {
+    fs.rmSync(staging, { recursive: true, force: true });
+    if (fs.existsSync(dir)) throw busy;
+    throw err;
+  }
+  return () => {
+    fs.renameSync(dir, staging);
+    fs.unlinkSync(pidFile);
+    fs.rmdirSync(staging);
+  };
+}
+
 async function runOnce(fromDir) {
+  const release = lockCollector();
   try {
     await collect(fromDir);
   } catch (err) {
@@ -1242,11 +1362,13 @@ async function runOnce(fromDir) {
         previous.meta.error = '采集失败，显示上次完整数据';
         previous.meta.failedAt = new Date().toISOString();
         save(LIVE_PATH, previous);
-        const { recap, recaps, ...snap } = previous;
+        const { recap, recaps, recapAccount, ...snap } = previous;
         await publish(snap);
       }
     }
     throw err;
+  } finally {
+    release();
   }
 }
 

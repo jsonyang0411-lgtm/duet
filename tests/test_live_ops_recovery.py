@@ -92,7 +92,7 @@ def test_task_id_disambiguates_only_if_critical_fields_match(rig):
 
 @pytest.mark.parametrize("late", [True, False])
 def test_release_once_new_approval_guards_against_late_write(rig, late):
-    reply = replay(rig, {"platformWrites":0})
+    reply = replay(rig, {"platformWrites": 0, "plan": {"id": PLAN, "scene": "uni"}})
     assert "已确认未创建" in reply
     assert rig.engine.session_added() == 100
     assert [e["state"] for e in rig.engine.ledger_rows()[-2:]] == ["uncertain", "failed"]
@@ -107,7 +107,9 @@ def test_release_once_new_approval_guards_against_late_write(rig, late):
     assert len(rig.fake.executed()) == 2
     if late:
         task(rig, "Q89")
-    rig.fake.execute_answer = (0, {"overall":"VERIFIED", "platformWrites":1})
+    rig.fake.execute_answer = (0, {"overall":"VERIFIED", "platformWrites":1, "executed":True, "taskId":"8000033",
+                                   "plan": {"id": PLAN, "scene": "uni"},
+                                   "readBack": {"createdId":"8000033", "task":{"id":"8000033"}, "problems":[]}})
     reply = approve(rig, "确认 Q90")
     approve(rig, "执行 Q89 Q90")
     assert len(rig.fake.executed()) == (2 if late else 3)

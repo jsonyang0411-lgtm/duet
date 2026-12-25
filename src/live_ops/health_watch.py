@@ -139,8 +139,9 @@ class HealthWatch:
             entry = self.state["sources"].setdefault(source, {"down": False, "reason": "", "since": 0.0, "last_notice": 0.0})
             was_down = bool(entry.get("down"))
             if reason is None:
-                if was_down:
-                    self.send(target, f"✅ {LABELS[source]}已恢复（{entry.get('reason') or '异常'}）。")
+                if was_down and entry["last_notice"]:
+                    if self.send(target, f"✅ {LABELS[source]}已恢复（{entry.get('reason') or '异常'}）。") is False:
+                        continue
                 self.state["sources"][source] = {"down": False, "reason": "", "since": 0.0, "last_notice": 0.0}
                 continue
             if not was_down:
@@ -150,8 +151,8 @@ class HealthWatch:
             due = entry["last_notice"] == 0.0 or ts - float(entry["last_notice"]) >= REMIND_EVERY_SEC
             if due and not quiet:
                 head = f"⚠️ {LABELS[source]}异常" if entry["last_notice"] == 0.0 else f"⚠️ {LABELS[source]}还没恢复"
-                self.send(target, f"{head}：{entry['reason']}")
-                entry["last_notice"] = ts
+                if self.send(target, f"{head}：{entry['reason']}") is not False:
+                    entry["last_notice"] = ts
         self._save()
         return found
 

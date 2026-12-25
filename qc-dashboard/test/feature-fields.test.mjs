@@ -74,6 +74,7 @@ test('直播加热只累计连续在投时间，暂停、删除、采集中断�
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qc-heating-time-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const output = path.join(dir, 'live.json');
+  fs.writeFileSync(path.join(dir, 'uni.json'), JSON.stringify({ aavid: '1111', shopId: '2222' }));
   const active = { deliveryTypeName: 'DeliveryOk', switch: 'on' };
   const row = { id: 'A', createTime: '2020-01-01 00:00:00', metrics: { cost: cell(1), show: cell(1) } };
   function poll(status) {

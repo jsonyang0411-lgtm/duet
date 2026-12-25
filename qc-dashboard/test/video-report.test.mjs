@@ -31,7 +31,7 @@ test('offline collector keeps zero-cost videos and does not erase them after a s
     stats: { overall: { costYuan: 1 }, basic: { costYuan: 1 } },
   };
   fs.writeFileSync(path.join(fixtures, 'uni.json'), JSON.stringify({
-    window: { start: '2026-12-14' }, listings: [{ rows: [plan] }],
+    aavid: '1111', shopId: '2222', window: { start: '2026-12-14' }, listings: [{ rows: [plan] }],
   }));
   for (const name of ['heat', 'search', 'boost', 'heating']) fs.writeFileSync(path.join(fixtures, `${name}.json`), '{}');
   fs.writeFileSync(path.join(fixtures, 'videos.json'), JSON.stringify({
@@ -56,7 +56,7 @@ test('offline collector keeps zero-cost videos and does not erase them after a s
 
   plan.stats.overall.costYuan = 0;
   plan.stats.basic.costYuan = 0;
-  fs.writeFileSync(path.join(fixtures, 'uni.json'), JSON.stringify({ window: { start: '2026-12-14' }, listings: [{ rows: [plan] }] }));
+  fs.writeFileSync(path.join(fixtures, 'uni.json'), JSON.stringify({ aavid: '1111', shopId: '2222', window: { start: '2026-12-14' }, listings: [{ rows: [plan] }] }));
   fs.writeFileSync(path.join(fixtures, 'videos.json'), '{}');
   execFileSync(process.execPath, [collector, '--from-dir', fixtures], { env, stdio: 'pipe' });
   const second = JSON.parse(fs.readFileSync(path.join(output, 'live.json'), 'utf8'));

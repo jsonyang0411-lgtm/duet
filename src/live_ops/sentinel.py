@@ -19,6 +19,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, List, Optional
+from urllib.parse import urlsplit
 
 from . import trace
 from .recap_actions import facts
@@ -36,9 +37,9 @@ DONE_STATES = ("verified_success", "uncertain", "claimed")   # 账本里这几�
 FAILS_BEFORE_ALERT = 2
 
 URGENT_HELP = {
-    76: "千川出了验证码或在限流：到 9224 Chrome 过一下验证码，或等限流解除",
-    77: "千川登录掉了：到 9224 Chrome 重新登录",
-    79: "9224 Chrome 登录的不是绑定的千川账号：换回绑定账号",
+    76: "千川出了验证码或在限流：在专用浏览器完成验证，或等限流解除",
+    77: "千川登录掉了：请在专用浏览器重新登录",
+    79: "专用浏览器登录的不是绑定的千川账号：换回绑定账号",
 }
 
 
@@ -51,6 +52,7 @@ class Sentinel:
         self.clock, self._sleep = clock, sleep
         self.log = log or (lambda msg: print(time.strftime("%H:%M:%S ") + "[sentinel] " + msg, flush=True))
         self.qc = load_qc_engine()
+        self.cdp_port = urlsplit(engine.limits["account"]["cdp_endpoint"]).port
         self.state_path = self.settings.workspace / "sentinel_state.json"
         self.pause_path = self.settings.workspace / ".locks" / "write_pause.json"
         self.stopping = False
@@ -75,15 +77,32 @@ class Sentinel:
                         state[key] = saved[key]
         except (OSError, ValueError):
             pass
+        # _trip 先落暂停标记，再存巡检状态。若中途退出，要恢复尚未复查的暂停。
+        try:
+            code, until = self.qc.read_write_pause(self.pause_path)
+            if until >= state["paused_until"]:
+                state.update(paused_code=code, paused_until=until)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            # 无法确认来源时保留标记，由执行引擎继续拦截，不能误报已解除。
+            state["paused_code"] = 0
+            self.log("哨兵暂停标记异常，保留原文件，请人工核查")
         return state
 
     def _save(self) -> None:
-        tmp = self.state_path.with_name(self.state_path.name + ".tmp")
+        self._save_json(self.state_path, self.state)
+
+    @staticmethod
+    def _save_json(path: Path, value: dict) -> None:
+        tmp = path.with_name(path.name + ".tmp")
         fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(self.state, f, ensure_ascii=False)
-        os.replace(str(tmp), str(self.state_path))
-        os.chmod(str(self.state_path), 0o600)
+            json.dump(value, f, ensure_ascii=False, allow_nan=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
 
     # ---- 提醒与冷却 ----
     def _cooling(self, key: str, ts: float) -> bool:
@@ -98,10 +117,10 @@ class Sentinel:
     def _trip(self, code: int, ts: float) -> None:
         until = ts + PAUSE_SEC
         self.pause_path.parent.mkdir(parents=True, exist_ok=True)
-        self.pause_path.write_text(json.dumps({"code": code, "until": until, "at": ts}), encoding="utf-8")
+        self._save_json(self.pause_path, {"code": code, "until": until, "at": ts})
         self.state["paused_until"], self.state["paused_code"] = until, code
         self.state["cooldowns"].pop(f"exit:{code}", None)
-        self._alert(f"exit:{code}", f"🚨 {URGENT_HELP.get(code, '千川读取被拦')}（退出码 {code}）。"
+        self._alert(f"exit:{code}", f"🚨 {URGENT_HELP.get(code, '千川读取被拦')}（退出码 {code}，浏览器端口 {self.cdp_port}）。"
                                     f"写操作已暂停，{int(PAUSE_SEC // 60)} 分钟后自动复查。", ts)
 
     def _recover(self) -> None:
@@ -158,8 +177,11 @@ class Sentinel:
     def _poll(self, ts: float) -> None:
         # 配了看板热快照时走 fresh=False 优先复用新鲜 JSON 防双倍打千川触发 76；没配看板时照旧直读。
         # 已建场次后透传 plan_id：default_live_plan_id 为空时下播在投为 0 也能读到该计划的 OFF_STATUS 并按时归档。
-        kwargs: dict = {"fresh": not bool(self.settings.dashboard_snapshot_path)}
-        known_plan = (self.state["session"] or {}).get("plan_id")
+        kwargs: dict = {"fresh": bool(self.state["paused_code"]) or not self.settings.dashboard_snapshot_path}
+        known = self.state["session"] or {}
+        known_plan = known.get("plan_id")
+        if known.get("scene"):
+            kwargs["scene"] = known["scene"]
         if known_plan:
             kwargs["plan_id"] = str(known_plan)
         self.recorder.begin()
@@ -169,13 +191,21 @@ class Sentinel:
             if err.code in self.qc.URGENT_EXITS:
                 self._trip(err.code, ts)
                 return
-            if err.code == self.qc.EXIT_USAGE and not self.state["session"]:
+            if err.code == self.qc.EXIT_USAGE and not self.state["session"] and "在投大计划有 0 个" in err.message:
+                # 零在投与账号可用是两件事，不能用旧快照或任意参数错误解除暂停。
                 self.state["fail_streak"] = 0
+                if self.state["paused_code"]:
+                    check, problem = self._call(self.engine.doctor)
+                    if problem is None and check[1] == self.qc.EXIT_OK and check[0].get("account_verified"):
+                        self._recover()
+                    else:
+                        self._trip(problem.code if problem and problem.code in self.qc.URGENT_EXITS
+                                   else self.state["paused_code"], ts)
                 return
             self.state["fail_streak"] += 1
             if self.state["fail_streak"] >= FAILS_BEFORE_ALERT:
                 self._alert("read_failed", f"⚠️ 哨兵连续 {self.state['fail_streak']} 轮读不到千川数据："
-                                           f"{err.message}。请看一眼 9224 Chrome。", ts)
+                                           f"{err.message}。专用浏览器端口 {self.cdp_port}。", ts)
             return
         if self.state["paused_code"]:
             self._recover()
@@ -187,8 +217,9 @@ class Sentinel:
         live = plan["status"] == self.qc.LIVE_STATUS
         if session and "key" not in session:
             session.update({**open_session(self.engine, snap), **session})
-        if live and session and room and room != "0" and session.get("room") and room != session["room"]:
+        if session and room and room != "0" and session.get("room") and room != session["room"]:
             # 房间已经变化，不把新场读数写进旧场，也不拿新场战报通知旧场。
+            self.recorder.publish(None)
             self._save_report(session, None)
             self.state["nobid_watch"] = {}
             self.state["session"] = session = None
@@ -211,14 +242,17 @@ class Sentinel:
                 return
             self._low_budget(snap, ts)
             self._report(snap, ts)
-        elif session and (plan["status"] == self.qc.OFF_STATUS
-                          or str(scope.get("room_status")).lower() in ("off", "finished", "ended", "closed")
-                          or session["off_since"] is not None and scope.get("room_status") != "Living"):
+        elif session and str(scope.get("room_status")).lower() != "living" and (
+                plan["status"] == self.qc.OFF_STATUS
+                or str(scope.get("room_status")).lower() in ("off", "finished", "ended", "closed")):
             session = self.state["session"]
             if session["off_since"] is None:
                 session["off_since"] = ts
             elif ts - float(session["off_since"]) >= ARCHIVE_AFTER_SEC:
                 self._archive(session, ts)
+        elif session:
+            # 状态未知或直播间仍开播，不累计为连续下播。
+            session["off_since"] = None
 
     # ---- 止损、低预算、战报与归档 ----
     def _stop_loss(self, snap: dict, ts: float) -> None:
@@ -227,7 +261,10 @@ class Sentinel:
                 if t["mode"] == "nobid" and self.qc.is_running_task(t) and t["orders"] == 0
                 and t["cost"] is not None and t["cost"] + self.qc.EPS >= float(t["stop_loss_threshold"])}
         watch = self.state["nobid_watch"]
-        for gone in [k for k in watch if k not in over]:
+        unknown = {t["task_id"] for t in snap["heat_tasks"] if self.qc.is_running_task(t)
+                   and t["mode"] == "nobid" and t.get("orders") in (0, None)
+                   and (t.get("orders") is None or t.get("cost") is None)}
+        for gone in watch.keys() - over.keys() - unknown:
             del watch[gone]                                     # 期间出单、结束或回落：立即清除观察记录
         for task_id, task in over.items():
             first = watch.get(task_id)
@@ -242,8 +279,12 @@ class Sentinel:
                 if not self._after_stop(prior, task, snap, ts):
                     return
                 continue
-            if self._cooling(key, ts):
+            # 预览失败后隔一轮再试，避免每轮都创建无效卡，也不必等整个告警冷却期。
+            retry = f"{key}:prepare"
+            interval = float(self.qc.sentinel_setting(self.engine.limits, "poll_interval_sec"))
+            if self._cooling(key, ts) or ts - self.state["cooldowns"].get(retry, float("-inf")) < 2 * interval:
                 continue
+            self.state["cooldowns"][retry] = ts
             plan, err = self._call(self.engine.prepare, "heat_stop",
                                    {"task": task_id, "plan_id": snap["plan"]["id"],
                                     "scene": snap["plan"].get("scene", "uni")}, source="sentinel")
@@ -258,17 +299,22 @@ class Sentinel:
                 self._alert(f"{key}:err", f"🚨 #{task['short_no']} 已花 ¥{self.qc.fmt(task['cost'])} · 0单，"
                                           f"但关停单没出成：{trace.failure(err)['summary']}。仅预览，未写入。", ts)
                 continue
-            orders = (plan.get("baseline_metrics") or {}).get("orders")
-            if orders != 0:
-                # 快照可能是旧看板；prepare 现读到已出单（或读不到单数）就作废这张单：登记成 cancelled，
-                # 既不会被「确认」批掉，也不挡后面的止损；观察记录清零重新计时
-                self.store.register(plan, source="sentinel")
-                self.store.mark(plan["plan_id"], "cancelled", {"why": f"现读成交 {orders} 单，不出止损单"})
-                watch.pop(task_id, None)
-                self.log(f"#{task['short_no']} 快照 0 单但现读 {orders} 单，作废 {plan['plan_id']}，不推送")
-                continue
+            baseline = plan.get("baseline_metrics") or {}
+            orders, cost = baseline.get("orders"), baseline.get("cost")
             self.store.register(plan, source="sentinel")
-            self.notify(f"🚨 止损预警：#{task['short_no']} 已花 ¥{self.qc.fmt(task['cost'])} · 0单"
+            if (orders != 0 or cost is None or cost + self.qc.EPS < float(task["stop_loss_threshold"])
+                    or baseline.get("running") is not True):
+                # 现读缺数时留住已等待的时间，但绝不把未知当成零单推动关停。
+                clear = (orders is not None and orders > 0 or baseline.get("running") is False
+                         or cost is not None and cost + self.qc.EPS < float(task["stop_loss_threshold"]))
+                reason = "已出单、暂停、结束或消耗回落" if clear else "现读指标不全"
+                self.store.mark(plan["plan_id"], "cancelled", {"why": reason})
+                if clear:
+                    watch.pop(task_id, None)
+                else:
+                    self._alert(f"{key}:err", f"⚠️ #{task['short_no']} 止损复核缺数据，保留观察，未发关停卡，请核对。", ts)
+                continue
+            self.notify(f"🚨 止损预警：#{task['short_no']} 已花 ¥{self.qc.fmt(cost)} · 0单"
                         f"（满 {int(confirm_sec)}s 二次确认仍 0 单，阈值 ¥{self.qc.fmt(task['stop_loss_threshold'])}）\n"
                         f"{plan['card_text']}", [])
             self.state["cooldowns"][key] = ts
@@ -288,7 +334,9 @@ class Sentinel:
         done = [p for p in plans if p["state"] in DONE_STATES]
         if done:
             latest = max(done, key=lambda p: p["at_ts"] or 0.0)
-            return {**latest, "kind": "done", "age": now - (latest["at_ts"] or now)}
+            at = latest.get("at_ts")
+            age = now - at if at is not None and at <= now else STOP_GRACE_SEC
+            return {**latest, "kind": "done", "age": age}
         for p in plans:
             if p["state"] is None and p["expires_ts"] >= now:
                 row = self.store.get(p["plan_id"])
@@ -298,27 +346,35 @@ class Sentinel:
 
     def _after_stop(self, prior: dict, task: dict, snap: dict, ts: float) -> bool:
         """任务已有关停单时：绝不再出单。执行过的过了宽限仍读到在投，现读一次核实再提醒。返回 False 表示已熔断、本轮停。"""
+        if prior["kind"] == "unknown":
+            self._alert(f"stop:{task['task_id']}:err",
+                        f"⚠️ #{task['short_no']} 关停记录异常，无法确认是否已关停，请到千川核对。", ts)
+            return True
         if prior["kind"] != "done" or prior["age"] < STOP_GRACE_SEC:
             return True                                         # 在等批 / 刚执行完：等平台同步，不出单也不告警
-        row, err = self._call(self.engine.read_target, "heat_task", snap["plan"]["id"], task["task_id"])
+        row, err = self._call(self.engine.read_target, "heat_task", snap["plan"]["id"], task["task_id"],
+                              scene=snap["plan"].get("scene"))
         if err is not None:
             if err.code in self.qc.URGENT_EXITS:
                 self._trip(err.code, ts)
                 return False
-            return True                                         # 这轮读不到，下一轮再核
+            self._alert(f"stop:{task['task_id']}:err", f"⚠️ #{task['short_no']} 关停后无法核实最新状态，请到千川核对。", ts)
+            return True
         if not self.qc.is_running_task(row):
             self.state["nobid_watch"].pop(task["task_id"], None)
             return True
         how = "已执行并核实" if prior["state"] == "verified_success" else "已执行、结果不确定"
+        cost, orders = (self.qc.fmt(row[k]) if row.get(k) is not None else "未知" for k in ("cost", "orders"))
         self._alert(f"stop:{task['task_id']}:after",
                     f"⚠️ {prior['plan_id']}（结束素材追投 #{task['short_no']}）{how}，但最新状态仍在投"
-                    f"（已花 ¥{self.qc.fmt(row.get('cost') or 0)} · {self.qc.fmt(row.get('orders') or 0)}单）。"
+                    f"（已花 ¥{cost} · {orders}单）。"
                     f"不会再自动出关停单，请到千川页面核对。", ts)
         return True
 
     def _no_change(self, task: dict, snap: dict, ts: float) -> bool:
         """关停预览说「无需变更」：现读一次真实状态。已结束 / 已暂停就清掉观察记录、不告警；仍在投才提醒。"""
-        row, err = self._call(self.engine.read_target, "heat_task", snap["plan"]["id"], task["task_id"])
+        row, err = self._call(self.engine.read_target, "heat_task", snap["plan"]["id"], task["task_id"],
+                              scene=snap["plan"].get("scene"))
         if err is not None and err.code in self.qc.URGENT_EXITS:
             self._trip(err.code, ts)
             return False
@@ -351,25 +407,46 @@ class Sentinel:
         last = session["last_report_at"]
         if last is not None and ts - float(last) < interval:
             return
-        shot, err = self._call(self.engine.snapshot, fresh=False, plan_id=snap["plan"]["id"], png="auto")
+        shot, err = self._call(self.engine.snapshot, fresh=False, plan_id=snap["plan"]["id"],
+                               scene=snap["plan"].get("scene"), png="auto")
+        if err is not None and err.code in self.qc.URGENT_EXITS:
+            self._trip(err.code, ts)
+            return
         data = shot if err is None else snap
         files = [data["png_path"]] if data.get("png_path") else []
         self.notify(data["summary_text"], files)
         session["last_report_at"] = ts
 
     def _archive(self, session: dict, ts: float) -> None:
-        snap, err = self._call(self.engine.snapshot, fresh=True, plan_id=session["plan_id"], png="auto", closing=True)
+        snap, err = self._call(self.engine.snapshot, fresh=True, plan_id=session["plan_id"],
+                               scene=session.get("scene"), png="auto", closing=True)
         if err is not None:
             if err.code in self.qc.URGENT_EXITS:
                 self._trip(err.code, ts)
             return
+        room = (snap.get("scope") or {}).get("room_id")
+        if room and room != "0" and session.get("room") and room != session["room"]:
+            # 收盘复核期间切换了直播间，旧场只归档自身采样，新一轮再识别当前场次。
+            self.recorder.publish(None)
+            self._save_report(session, None)
+            self.state["session"] = None
+            self.state["nobid_watch"] = {}
+            self._save()
+            return
+        room_status = str((snap.get("scope") or {}).get("room_status")).lower()
+        if (snap["plan"]["status"] == self.qc.LIVE_STATUS or room_status == "living"
+                or (snap["plan"]["status"] != self.qc.OFF_STATUS and room_status not in ("off", "finished", "ended", "closed"))):
+            session["off_since"] = None
+            return
         # ROI 日志没有操作人。只在下播补读一次，失败也保留已取得的收盘快照。
         args = ["--id", session["plan_id"]]
-        _, err = self._call(self.engine.read, "plan-roi-log", args)
+        _, err = self._call(self.engine.read, "plan-roi-log", args, scene=session.get("scene"))
         if err is not None:
             if err.code in self.qc.URGENT_EXITS:
                 self._trip(err.code, ts)
+                return
             self.engine._observe("plan-roi-log", {"rows": []}, args)
+        self.recorder.publish(None)
         saved = self._save_report(session, snap)
         self.state["session"] = None
         self.state["nobid_watch"] = {}
@@ -387,7 +464,7 @@ class Sentinel:
         appendix = self._summary_md(session, snap, self.engine.ledger()) if snap else ""
         try:
             frames = list(read_samples(directory, closed))
-            actions, advice = facts(self.engine, self.store, session, closed)
+            actions, advice = facts(self.engine, self.store, session, closed, frames=frames)
             archive(self.settings.workspace, session, frames, closed, actions=actions, advice=advice, appendix=appendix)
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             self.log(f"自动复盘数据不完整 {type(exc).__name__}")
@@ -465,7 +542,7 @@ class Sentinel:
                 sub = today.get("by_kind", {}).get(kind)
                 if sub:
                     lines.append(f"- {label}：{sub['total']} 条（采纳 {sub['adopted']} / 拒绝 {sub['rejected']}"
-                                 f" / 过期 {sub['expired']} / 待反馈 {sub['pending']}），"
+                                 f" / 过期 {sub['expired']} / 执行未成 {sub['failed']} / 待反馈 {sub['pending']}），"
                                  f"净采用率 {pct(sub['net_rate'])}，综合采用率 {pct(sub['overall_rate'])}")
         lines += ["", "### 累计按模型对比", "",
                   "| 模型 | 建议数 | 采纳 | 拒绝 | 过期 | 执行未成 | 待反馈 | 净采用率 | 综合采用率 |",

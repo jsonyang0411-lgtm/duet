@@ -918,7 +918,7 @@ def test_text_then_hd_image_within_120s_auto_merges(rig, monkeypatch):
         return orig_ask(text, images)
 
     monkeypatch.setattr(rig.watch.advisor, "ask", spy_ask)
-    rig.client.replies += [_Reply("第一次回答"), _Reply("补图后回答"), _Reply("超期回答")]
+    rig.client.replies += [_Reply("第一次回答"), _Reply("补图后回答"), _Reply("超期回答"), _Reply("无关回答")]
 
     # 1. 先发含「截图」的纯文字，120 秒内补高清图自动合并入队，不要求重打字
     say(rig, "帮我分析这张截图", line_id="t1")
@@ -937,7 +937,8 @@ def test_text_then_hd_image_within_120s_auto_merges(rig, monkeypatch):
     rig.wall.t += 10
     say(rig, "再看一下表格", line_id="t2")
     rig.watch.step(0.0)
-    assert wait_for(lambda: len(captured) == 3)
+    assert wait_for(lambda: any(text == "超期回答" for _, text, _ in rig.relay.sent))
+    assert len(captured) == 3
     monkeypatch.setattr(rig.relay, "image", lambda ref, line_id: (b"THUMB", "image/png", "thumbnail"))
     rig.relay.sent.clear()
     say(rig, "[图片]", line_id="img-thumb", kind="image")
@@ -954,7 +955,8 @@ def test_text_then_hd_image_within_120s_auto_merges(rig, monkeypatch):
     assert rig.relay.sent[-1][1] == HD_IMAGE_HINT
     say(rig, "今天消耗多少", line_id="t3")
     rig.watch.step(0.0)
-    assert wait_for(lambda: len(captured) == 4)
+    assert wait_for(lambda: any(text == "无关回答" for _, text, _ in rig.relay.sent))
+    assert len(captured) == 4
     rig.relay.sent.clear()
     say(rig, "[图片]", line_id="img-unrelated", kind="image")
     rig.watch.step(0.0)
@@ -1429,7 +1431,8 @@ def test_a_commit_cut_off_mid_way_is_reported_once_after_restart(rig, monkeypatc
     plan = rig.engine.prepare("heat_start", {"mode": "nobid", "budget": 100, "duration": 1, "videos": ["74123456789"]})
     rig.store.register(plan)
 
-    def killed(plan):
+    def killed(plan, *, check_stop=False):
+        assert not check_stop
         raise _Killed()
 
     monkeypatch.setattr(rig.engine, "_execute", killed)

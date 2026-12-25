@@ -13,9 +13,20 @@ from . import trace
 def revision():
     git = Path(__file__).resolve().parents[2] / ".git"
     try:
+        if git.is_file():
+            pointer = git.read_text().strip()
+            if not pointer.startswith("gitdir: "):
+                return ""
+            git = git.parent / pointer[8:]
         ref = (git / "HEAD").read_text().strip()
         if ref.startswith("ref: "):
-            ref = (git / ref[5:]).read_text().strip()
+            name = ref[5:]
+            common = git / (git / "commondir").read_text().strip() if (git / "commondir").is_file() else git
+            if (common / name).is_file():
+                ref = (common / name).read_text().strip()
+            else:
+                with (common / "packed-refs").open() as refs:
+                    ref = next((line.split()[0] for line in refs if line.rstrip().endswith(" " + name)), "")
         return ref[:8]
     except OSError:
         return ""
@@ -29,6 +40,11 @@ def snapshot(watch, version):
     # 合句和排队跨越多轮轮询，还没有进入参谋线程。
     with watch._tasks.mutex:
         waiting = list(watch._tasks.queue)
+    with watch._reads.mutex:
+        reads = list(watch._reads.queue)
+    for _, _, tid, queued in reads:
+        active.append({"trace_id": tid, "stage": "queue", "count": 1,
+                       "start": now - round((watch.mono() - queued) * 1000)})
     burst = watch._burst
     for job in waiting + ([burst] if burst else []):
         start = job.started if job is burst else job.queued

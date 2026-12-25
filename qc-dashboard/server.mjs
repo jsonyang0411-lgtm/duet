@@ -8,12 +8,13 @@
  *
  * 环境变量：
  *   PORT           监听端口（默认 8787；公网映射场景如 3002）
- *   HOST           监听地址，逗号分隔，默认 0.0.0.0（公网/局域网可达）
+ *   HOST           监听地址，逗号分隔，默认 127.0.0.1，非回环地址必须设置查看口令
  *   INGEST_TOKEN   写入接口 POST /api/ingest 的 Bearer Token；未配置则拒绝一切写入
  *   VIEW_PASSWORD  可选。设置后网页与只读接口需 HTTP Basic Auth；不影响写入接口
- *   DASHBOARD_PASSWORD 可选。原有的页面登录口令（Cookie / key 参数），保持兼容
+ *   DASHBOARD_PASSWORD 可选。页面登录口令（Cookie 或 X-Dashboard-Key 请求头）
  */
 
+import { canArchive } from './snapshot-integrity.mjs';
 import { aggregateVideos } from './video-utils.mjs';
 import http from 'node:http';
 import { gunzipSync } from 'node:zlib';
@@ -33,9 +34,9 @@ fs.mkdirSync(DAILY_DIR, { recursive: true });
 
 // 端口与监听地址均可由环境变量覆盖。
 // - PORT：默认 8787；在 Linux 虚拟机上可直接 PORT=3002 跑在公网映射端口。
-// - HOST：逗号分隔多地址；默认绑定 0.0.0.0，保证本机 / 局域网 / 公网映射端口均可达。
+// 未显式指定地址时，仅在本机提供服务。
 const PORT = Number(process.env.PORT || 8787) || 8787;
-const HOST = process.env.HOST || '0.0.0.0';
+const HOST = process.env.HOST || '127.0.0.1';
 const PASSWORD = process.env.DASHBOARD_PASSWORD || '';
 // VIEW_PASSWORD：可选的只读查看密码（HTTP Basic Auth）。
 // 未设置 -> 保持原行为（网页与只读接口无需认证）。
@@ -58,11 +59,15 @@ function makeCookieToken(secret) {
 
 function parseCookies(req) {
   const raw = req.headers.cookie || '';
-  const map = {};
+  const map = Object.create(null);
   for (const part of raw.split(';')) {
     const idx = part.indexOf('=');
     if (idx < 0) continue;
-    map[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+    try {
+      map[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+    } catch {
+      // 忽略编码错误的单个 Cookie，其余项仍须正常鉴权。
+    }
   }
   return map;
 }
@@ -75,19 +80,20 @@ function readBody(req) {
       total += chunk.length;
       if (total > MAX_BODY_BYTES) {
         reject(new Error('PAYLOAD_TOO_LARGE'));
-        req.destroy();
+        req.resume();
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (total > MAX_BODY_BYTES) return;
       const body = Buffer.concat(chunks);
       try {
         const data = req.headers['content-encoding'] === 'gzip'
           ? gunzipSync(body, { maxOutputLength: 4 * MAX_BODY_BYTES }) : body;
         resolve(data.toString('utf-8'));
-      } catch {
-        reject(new Error('快照压缩格式或大小不合法'));
+      } catch (error) {
+        reject(new Error(error.code === 'ERR_BUFFER_TOO_LARGE' ? 'PAYLOAD_TOO_LARGE' : '快照压缩格式或大小不合法'));
       }
     });
     req.on('error', reject);
@@ -113,6 +119,36 @@ function readJson(p) {
   }
 }
 
+function snapshotTime(meta) {
+  if (typeof meta?.updatedAt !== 'string' || !/(?:Z|[+-]\d{2}:\d{2})$/.test(meta.updatedAt)) return NaN;
+  const ts = Date.parse(meta.updatedAt);
+  if (!Number.isFinite(ts) || ts > Date.now() + 60_000) return NaN;
+  const beijingDay = new Date(ts + 8 * 3600_000).toISOString().slice(0, 10);
+  return beijingDay === meta.day ? ts : NaN;
+}
+
+function previousTime(file) {
+  if (!fs.existsSync(file)) return -Infinity;
+  const saved = readJson(file);
+  const meta = saved?.meta;
+  // 旧版仅有业务日和计划列表，首次升级仍禁止写入更早的日期。
+  if (meta && typeof meta === 'object' && !('updatedAt' in meta) && !('complete' in meta) && Array.isArray(saved.plans?.main)
+      && /^\d{4}-\d{2}-\d{2}$/.test(meta.day)) {
+    return Date.parse(meta.day + 'T00:00:00+08:00');
+  }
+  return snapshotTime(meta);
+}
+
+function replaceSnapshot(file, text) {
+  const tmp = file + '.' + crypto.randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(tmp, text, { flag: 'wx' });
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
 function listDays() {
   if (!fs.existsSync(DAILY_DIR)) return [];
   return fs
@@ -128,7 +164,11 @@ function* dailySnapshots(days) {
 }
 
 function toCsv(scopeLabel, mainList, assistList) {
-  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const esc = value => {
+    const text = String(value ?? '');
+    const safe = /^\s*[=+@-]|^[\t\r\n]/.test(text) ? "'" + text : text;
+    return '"' + safe.replace(/"/g, '""') + '"';
+  };
   const lines = [
     '口径,统计范围,达人 UID,计划 ID,素材 ID,标题,消耗(元),展示量,千展CPM(元),点击,看播,支付订单,净成交订单,成交单价CPA(元),成交金额,净成交金额,支付ROI,净成交ROI,退款率(%)',
   ];
@@ -141,13 +181,12 @@ function toCsv(scopeLabel, mainList, assistList) {
   return '\uFEFF' + lines.join('\n');
 }
 
-function checkAuth(req, url) {
+function checkAuth(req) {
   if (!PASSWORD) return true;
   const cookies = parseCookies(req);
   if (safeEqual(cookies[COOKIE_NAME], makeCookieToken(PASSWORD))) return true;
-  const qToken = url.searchParams.get('key');
   const hToken = req.headers['x-dashboard-key'];
-  return safeEqual(qToken, PASSWORD) || safeEqual(hToken, PASSWORD);
+  return safeEqual(hToken, PASSWORD);
 }
 
 // VIEW_PASSWORD 的 HTTP Basic Auth 校验。
@@ -183,8 +222,33 @@ function denyViewAuth(req, res, pathname) {
   res.end('需要查看密码（HTTP Basic Auth）');
 }
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host}`);
+// 按连接来源限制登录尝试，避免并发请求在校验结束前同时占用额度。
+const loginAttempts = new Map();
+function allowLogin(address) {
+  const now = Date.now();
+  for (const [key, value] of loginAttempts) {
+    if (value.until <= now) loginAttempts.delete(key);
+    else break;
+  }
+  if (!loginAttempts.has(address)) {
+    if (loginAttempts.size >= 4096) return false;
+    loginAttempts.set(address, { count: 0, until: now + 60000 });
+  }
+  return ++loginAttempts.get(address).count <= 5;
+}
+
+async function handleRequest(req, res) {
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  let url;
+  try {
+    const host = req.headers.host;
+    if (!host || /[^\w.:\[\]-]/.test(host)) throw new Error('Host 格式错误');
+    url = new URL(req.url, `http://${host}`);
+  } catch {
+    res.writeHead(400);
+    res.end('Bad Request');
+    return;
+  }
   const pathname = url.pathname;
 
   // 采集写入只认 INGEST_TOKEN，不经过页面/Basic Auth。
@@ -197,9 +261,16 @@ const server = http.createServer(async (req, res) => {
   if (pathname.startsWith('/api/')) {
     // 1. 口令登录接口（校验 DASHBOARD_PASSWORD，下发 HttpOnly Cookie）
     if (pathname === '/api/login' && req.method === 'POST') {
+      const address = req.socket.remoteAddress;
+      if (PASSWORD && !allowLogin(address)) {
+        res.writeHead(429, { 'Retry-After': '60', 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: '尝试过多，请稍后重试' }));
+        return;
+      }
       try {
         const body = JSON.parse((await readBody(req)) || '{}');
-        if (!PASSWORD || safeEqual(body.password, PASSWORD)) {
+        if (!PASSWORD || (typeof body?.password === 'string' && safeEqual(body.password, PASSWORD))) {
+          loginAttempts.delete(address);
           const headers = { 'Content-Type': 'application/json; charset=utf-8' };
           if (PASSWORD) {
             const token = makeCookieToken(PASSWORD);
@@ -235,35 +306,43 @@ const server = http.createServer(async (req, res) => {
       try {
         const snap = JSON.parse(await readBody(req));
         const day = snap?.meta?.day;
-        if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+        if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) {
           res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ error: '快照缺少合法的 meta.day (YYYY-MM-DD)' }));
           return;
         }
-        const sourceTime = Date.parse(snap.meta.updatedAt);
-        const latest = Date.parse(readJson(LIVE_PATH)?.meta?.updatedAt);
+        const sourceTime = snapshotTime(snap.meta);
+        const daily = path.join(DAILY_DIR, day + '.json');
+        const latest = Math.max(previousTime(LIVE_PATH), previousTime(daily));
+        if (Number.isNaN(latest)) {
+          console.error('[告警] 已有快照损坏或时间无效，已保留原文件，请核对实时和当日快照');
+          res.writeHead(409, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: '已有快照损坏或时间无效，拒绝覆盖' }));
+          return;
+        }
         if (snap.meta.complete !== true || !Number.isFinite(sourceTime) || sourceTime < latest) {
           res.writeHead(409, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ error: '拒绝不完整、无时间或早于当前读数的快照' }));
+          res.end(JSON.stringify({ error: '快照不完整、时间异常、日期不符或早于当前读数' }));
           return;
         }
         delete snap.recap;
         delete snap.recaps;
+        delete snap.recapAccount;
         const text = JSON.stringify(snap);
-        fs.writeFileSync(LIVE_PATH, text);
-        if (!snap.meta.error) fs.writeFileSync(path.join(DAILY_DIR, `${day}.json`), text);
+        if (canArchive(snap)) replaceSnapshot(daily, text);
+        replaceSnapshot(LIVE_PATH, text);
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: true, day, updatedTime: snap.meta?.updatedTime || '' }));
       } catch (e) {
         const status = e.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400;
         res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: e.message || '写入失败' }));
+        res.end(JSON.stringify({ error: status === 413 ? '快照超过大小上限' : '快照解析或写入失败' }));
       }
       return;
     }
 
     // 3. 只读查询接口（校验 DASHBOARD_PASSWORD）
-    if (!checkAuth(req, url)) {
+    if (!checkAuth(req)) {
       res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: '需要访问口令' }));
       return;
@@ -280,6 +359,7 @@ const server = http.createServer(async (req, res) => {
       if (data) {
         delete data.recap;
         delete data.recaps;
+        delete data.recapAccount;
         // 旧快照在新采集器首次成功前也不能把示例显示成操作流水。
         if (data.meta?.complete == null) data.opsLog = realOperations(data.opsLog);
       }
@@ -289,8 +369,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/days') {
+      const days = listDays();
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ days: listDays() }));
+      res.end(JSON.stringify({ days }));
       return;
     }
 
@@ -327,21 +408,35 @@ const server = http.createServer(async (req, res) => {
 
   // 静态文件
   const rel = pathname === '/' ? '/index.html' : pathname;
-  const filePath = path.join(PUBLIC_DIR, path.normalize(rel));
-  if (!filePath.startsWith(PUBLIC_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+  const candidate = path.join(PUBLIC_DIR, path.normalize(rel));
+  const filePath = fs.existsSync(candidate) && fs.realpathSync(candidate);
+  if (!filePath || !filePath.startsWith(fs.realpathSync(PUBLIC_DIR) + path.sep) || !fs.statSync(filePath).isFile()) {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Not Found');
     return;
   }
   const ext = path.extname(filePath);
   res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
-  fs.createReadStream(filePath).pipe(res);
-});
+  fs.createReadStream(filePath).on('error', () => res.destroy()).pipe(res);
+}
 
-const HOSTS = HOST.split(',').map((s) => s.trim()).filter(Boolean);
+function serve(req, res) {
+  handleRequest(req, res).catch((err) => {
+    console.error('[告警] 看板请求处理失败', err.name);
+    if (res.headersSent) return res.destroy();
+    res.writeHead(500);
+    res.end('Internal Server Error');
+  });
+}
+
+const HOSTS = [...new Set(HOST.split(',').map(s => s.trim()).filter(Boolean))];
+if (!HOSTS.length || (!PASSWORD.trim() && !VIEW_PASSWORD.trim() &&
+    HOSTS.some(host => !['127.0.0.1', '::1', 'localhost'].includes(host)))) {
+  throw new Error('未设置有效查看口令时只允许本机监听，请检查 HOST 和访问口令');
+}
 let bound = 0;
 for (const h of HOSTS) {
-  server.listen(PORT, h, () => {
+  http.createServer(serve).listen(PORT, h, () => {
     bound += 1;
     if (bound === 1) {
       console.log(`千川实时看板已启动: http://${HOSTS[0] === '0.0.0.0' ? '127.0.0.1' : HOSTS[0]}:${PORT}`);

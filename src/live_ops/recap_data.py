@@ -21,12 +21,25 @@ ASSIST = {"cost": "stat_cost", "orders": "total_pay_order_count",
 def stamp(value):
     """统一到北京时间，固定微秒位数，允许按字典序截断。"""
     if isinstance(value, (int, float)) or str(value).isdigit():
-        value = datetime.fromtimestamp(float(value), BEIJING)
+        epoch = float(value)
+        try:
+            value = datetime.fromtimestamp(epoch / 1000 if abs(epoch) >= 10**11 else epoch, BEIJING)
+        except (OverflowError, OSError) as exc:
+            raise ValueError("复盘时间超出范围") from exc
     if isinstance(value, str):
         value = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if value.tzinfo:
         value = value.astimezone(BEIJING).replace(tzinfo=None)
     return value.isoformat(timespec="microseconds")
+
+
+def _optional_stamp(value):
+    if not value:
+        return ""
+    try:
+        return stamp(value)
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        return ""
 
 
 def number(value):
@@ -61,8 +74,11 @@ def identity(main):
 
 
 def _row(kind, row):
+    created = _optional_stamp(row.get("createTimeText") or row.get("createTime"))
     if kind == "videos":
         return dict(stats(row.get("overall")), id=_id(row.get("materialId")), video_id=row.get("videoId"),
+                    # 上传时间不能证明本场新建，缺创建时间时保留未知。
+                    created=created,
                     title=row.get("title"), product=row.get("productId"), refund_window="1h" if any(
                         "_1h" in k for k in row.get("metrics") or {}) else None)
     status = row.get("status") or {}
@@ -72,12 +88,16 @@ def _row(kind, row):
     if not isinstance(mode, dict):
         mode = {"name": str(mode)}
     metrics = row.get("metrics") or {}
-    created = row.get("createTimeText") or row.get("createTime")
+    ended = status.get("ended") if type(status.get("ended")) is bool else None
+    if status.get("group") in ("ended", "deleted"):
+        ended = True
+    elif status.get("group") in ("running", "paused", "pending"):
+        ended = False if ended is None else ended
     item = {"id": _id(row.get("id")), "name": row.get("name") or "",
             "status": status.get("name") or status.get("delivery") or status.get("group"),
             "status_detail": status.get("detail"), "status_group": status.get("group"),
-            "switch": status.get("switch"), "ended": status.get("group") == "ended" or status.get("ended") is True,
-            "created": stamp(created) if created else "", "budget": number(row.get("budgetYuan")),
+            "switch": status.get("switch"), "ended": ended,
+            "created": created, "budget": number(row.get("budgetYuan")),
             "bid": number(row.get("bidYuan")), "target": number(row.get("ecpRoi2Goal"))}
     if kind in ("tasks", "boost", "search"):
         item.update(start=row.get("startTimeText"), end=row.get("endTimeText"))
@@ -91,8 +111,13 @@ def _row(kind, row):
         item[key] = number(metrics.get(name if key == "net_roi" else name + suffix))
     if kind == "tasks":
         mats = row.get("materials") or []
+        original = bool(mats)
+        if (isinstance(mats, list) and item["cost"] == item["orders"] == item["gmv"] == 0
+                and item["net"] in (0, None)
+                and all(isinstance(m, dict) and type(m.get("invalid")) is bool for m in mats)):
+            mats = [m for m in mats if not m["invalid"]]
         valid = (row.get("materialsComplete") is not False and isinstance(mats, list) and bool(mats)
-                 and all(isinstance(m, dict) and not m.get("invalid") for m in mats))
+                 and all(isinstance(m, dict) and m.get("invalid", False) is False for m in mats))
         room = valid and all(m.get("kind") in ("room", "live") for m in mats)
         video = valid and all(m.get("kind") == "video" and _id(m.get("materialId")) for m in mats)
         ids = [_id(m.get("materialId")) for m in mats] if video else []
@@ -101,7 +126,7 @@ def _row(kind, row):
         nobid = mode.get("code") == 7 or mode_name in ("nobid", "放量追投")
         item.update(materials=ids, video_ids=[m.get("videoId") for m in mats] if video else [], room=room,
                     material_known=room or video,
-                    material_unavailable=row.get("materialsComplete") is False or (bool(mats) and not (video or room)),
+                    material_unavailable=row.get("materialsComplete") is False or (original and not (video or room)),
                     channel="控成本追投" if custom else "画面放量" if nobid and room else
                     "视频放量" if nobid and video else "未归类",
                     goal=(row.get("goal") or {}).get("deepExternalAction"))
@@ -112,18 +137,22 @@ def sample(kind, data, at, source, *, full=None):
     """一次读取一个时间点。只有结构完整的列表才可对账，单目标回读只作时序证据。"""
     at = stamp(at)
     window = data.get("window") or {}
-    day = str(data.get("day") or data.get("date") or window.get("startDate") or window.get("start") or at)[:10]
+    start = _optional_stamp(data.get("day") or data.get("date") or window.get("startDate") or window.get("start") or at)
+    day = (start or at)[:10]
+    end = _optional_stamp(window.get("endDate") or window.get("end") or day)
     rows = data.get("rows")
     if full is None:
         full = data.get("列表完整", data.get("complete")) is True
     if (data.get("readToEnd") is False or data.get("duplicateIds") or data.get("totalExceeded")
-            or data.get("statsMapMissing") or data.get("filterIds")):
+            or data.get("statsMapMissing") or data.get("filterIds") or data.get("moduleErrors")
+            or any(isinstance(n, dict) and (n.get("moduleErrors") or n.get("statsMissing"))
+                   for n in data.get("notes") or [])):
         full = False
     if isinstance(rows, list) and any(data.get(k) not in (None, len(rows)) for k in ("returned", "total")):
         full = False
     frame = {"kind": kind, "at": at, "day": day, "source": source, "plan": _id(data.get("planId")),
              "window": [window.get("start"), window.get("end")], "complete": full and
-             str(window.get("endDate") or window.get("end") or day)[:10] == day}
+             bool(start) and end[:10] == day}
     if kind == "main":
         main = data["主计划"]
         raw = main.get("stats") or {}

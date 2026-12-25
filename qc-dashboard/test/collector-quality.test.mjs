@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = fileURLToPath(new URL('..', import.meta.url));
 
 // 用子进程模拟真实 CLI 的参数、退出码及分页回包。测试不能读真实浏览器或推送到线上。
-function fixture(t) {
+function fixture(t, withIdentity = true) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qc-read-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = name => path.join(dir, name);
@@ -50,10 +50,11 @@ function fixture(t) {
   };
   function poll(status = 0, remote = '', { preload = [], overrides = {}, loop = false } = {}) {
     write('reply.json', data);
-    const env = { ...process.env, DASHBOARD_DATA_DIR: dir, DY_ENGINEERING_DIR: dir, DY_CDP_ENDPOINT: 'http://127.0.0.1:9',
+    const env = { ...process.env, DASHBOARD_DATA_DIR: dir, LIVE_OPS_WORKSPACE: dir, DY_ENGINEERING_DIR: dir, DY_CDP_ENDPOINT: 'http://127.0.0.1:9',
       QC_PLAN_ID: '', REMOTE_INGEST_URL: remote, INGEST_TOKEN: remote ? 'local-test' : '' };
     delete env.DY_EXPECT_AAVID;
     delete env.DY_EXPECT_SHOP_ID;
+    if (withIdentity) Object.assign(env, { DY_EXPECT_AAVID: '11110000', DY_EXPECT_SHOP_ID: '22220000' });
     const result = spawnSync(process.execPath, [...preload, path.join(root, 'collector.mjs'), ...(loop ? [] : ['--once'])], {
       env: { ...env, ...overrides }, encoding: 'utf8', timeout: 8000,
     });
@@ -62,6 +63,16 @@ function fixture(t) {
   }
   return { data, heat, plan, poll, read, write, file, day };
 }
+
+test('异常采集间隔退回默认，正常配置保留，写入不占用同名临时文件', t => {
+  const { file, poll } = fixture(t);
+  fs.writeFileSync(file('live.json.tmp'), 'other');
+  for (const value of ['0', '-10', 'abc', 'Infinity', '0.001', '2147484', '60']) {
+    const { meta } = poll(0, '', { overrides: { QC_POLL_SECONDS: value } });
+    assert.equal(Date.parse(meta.expiresAt) - Date.parse(meta.updatedAt), value === '60' ? 120000 : 180000);
+    assert.equal(fs.readFileSync(file('live.json.tmp'), 'utf8'), 'other');
+  }
+});
 
 test('四张主计划视图和三种素材状态只需六条命令，缺素材不猜，点击和订单未知不触发关停', t => {
   const { heat, data, poll, file, day } = fixture(t);
@@ -106,6 +117,7 @@ test('四视图缺失、重复、错模式、跨视图重复以及登录、风�
   const views = data['uni-live-campaigns'].listings;
   for (const [command, change, status] of [
     ['heat-tasks', { code: 76 }, 76], ['heating-list', { code: 77 }, 77],
+    ['uni-live-campaigns', { readToEnd: false }, 1],
     ['uni-live-campaigns', { listings: views.slice(0, -1) }, 1],
     ['uni-live-campaigns', { listings: [...views.slice(0, -1), views[2]] }, 1],
     ['uni-live-campaigns', { listings: [...views.slice(0, -1), { ...views[3], rows: [plan], total: 1, returned: 1 }] }, 1],
@@ -137,6 +149,13 @@ test('子查询错误、缺页、错范围只沿用本计划上次完整模块�
     ['heat-tasks', { day: '2026-12-18' }, 'heat'], ['heating-list', { complete: false }, 'heating'],
     ['plan-live-videos', { plan: { awemeId: '9999' } }, 'videos'],
     ['plan-live-videos', { plan: { smartBidType: 7 } }, 'videos'],
+    ['heat-tasks', { plan: { id: '9999' } }, 'heat'],
+    ['heat-tasks', { filters: { taskIds: ['1'] } }, 'heat'],
+    ['heating-list', { filterIds: ['433'] }, 'heating'],
+    ['heating-list', { statsMissing: true }, 'heating'],
+    ['boost-tasks', { moduleErrors: ['missing'] }, 'boost'],
+    ['plan-live-videos', { notes: [{ statsMissing: true }] }, 'videos'],
+    ['search-boost-tasks', { notes: [{ moduleErrors: ['missing'] }] }, 'search'],
   ]) {
     const before = data[command];
     data[command] = { ...before, ...change };
@@ -233,7 +252,7 @@ test('全域停播连续零消耗只读两项，日报保留原计划视频与�
   assert.deepEqual(poll().videoMain, []);
 });
 
-test('停播日报读取上个版本归档时，主计划及追投不跨日、跨号、跨房间、跨计划或跨场景', t => {
+test('停播只沿用身份已核实的本机记录，主计划及追投不跨日、跨号、跨房间、跨计划或跨场景', t => {
   const { plan, poll, day, write, data } = fixture(t);
   const listings = data['uni-live-campaigns'].listings;
   [listings[0].rows, listings[2].rows] = [listings[2].rows, listings[0].rows];
@@ -247,10 +266,12 @@ test('停播日报读取上个版本归档时，主计划及追投不跨日、�
   const idle = poll();
   assert.deepEqual(idle.videoMain, []);
   write(path, report);
+  assert.deepEqual(poll().videoMain, []);
+  write('live.json', { ...idle, ...report });
   assert.deepEqual(poll().videoMain, report.videoMain);
   assert.deepEqual(poll().videoAssist, report.videoAssist);
   for (const patch of [{ day: '2026-12-18' }, { awemeId: '41' }, { roomId: '31' }, { planId: '22' }, { scene: 'overall' }]) {
-    write(path, { ...report, meta: { ...meta, ...patch } });
+    write('live.json', { ...idle, ...report, meta: { ...meta, ...patch } });
     const live = poll();
     assert.deepEqual(live.videoMain, []);
     assert.deepEqual(live.videoAssist, []);
@@ -278,7 +299,10 @@ test('素材缺失、标记失效或混合类型不归入视频或画面，保�
 });
 
 test('真实采集器向隔离冷启动服务推送完整快照，原始时间保真，未上传本地复盘', async t => {
-  const { data, poll, file } = fixture(t);
+  const { data, poll: collect, file } = fixture(t);
+  const poll = (code, remote) => collect(code, remote, {
+    overrides: { DY_EXPECT_AAVID: '784512366521345', DY_EXPECT_SHOP_ID: '276415663123' },
+  });
   const port = String(35000 + process.pid % 1000);
   const server = spawn(process.execPath, [path.join(root, 'server.mjs')], {
     env: { ...process.env, HOST: '127.0.0.1', PORT: port, DASHBOARD_DATA_DIR: file('server'),
@@ -294,6 +318,9 @@ test('真实采集器向隔离冷启动服务推送完整快照，原始时间�
   const local = poll(0, url + 'ingest');
   const remotelyRead = await read();
   assert.equal(local.recap.main.readAt, source);
+  assert.equal(local.recap.main.aavid, '784512366521345');
+  assert.equal(local.recap.main.shopId, '276415663123');
+  assert.doesNotMatch(fs.readFileSync(file('server/live.json'), 'utf8'), /784512366521345|276415663123/);
   assert.equal(remotelyRead.meta.updatedAt, source);
   assert.equal(remotelyRead.meta.complete, true);
   assert.equal(remotelyRead.meta.materialsComplete, false);
@@ -309,11 +336,12 @@ test('真实采集器向隔离冷启动服务推送完整快照，原始时间�
   data['uni-live-campaigns'].complete = false;
   poll(1, url + 'ingest');
   const failure = await read();
+  assert.doesNotMatch(fs.readFileSync(file('server/live.json'), 'utf8'), /784512366521345|276415663123/);
   assert.ok(failure.meta.error && Number.isFinite(Date.parse(failure.meta.failedAt)));
   assert.equal(failure.meta.updatedAt, source);
   assert.deepEqual(failure.planSnapshots, stale.planSnapshots);
   const daily = await (await fetch(url + 'live?day=' + stale.meta.day)).json();
-  assert.deepEqual(daily, stale);
+  assert.deepEqual(daily, remotelyRead);
   data['uni-live-campaigns'].complete = true;
   data['heat-tasks'].complete = true;
   poll(0, url + 'ingest');
@@ -323,7 +351,7 @@ test('真实采集器向隔离冷启动服务推送完整快照，原始时间�
 });
 
 test('Windows 同 CDP 复用既有身份限制，环境变量优先；不同 CDP 不注入，账号异常优先退出', t => {
-  const { data, poll, file } = fixture(t);
+  const { data, poll, file } = fixture(t, false);
   const cdp = 'http://127.0.0.1:9224';
   fs.writeFileSync(file('mock-windows.mjs'), `
     import fs from 'node:fs';
@@ -344,7 +372,7 @@ test('Windows 同 CDP 复用既有身份限制，环境变量优先；不同 CDP
     ['http://127.0.0.1:9333', {}, [null, null]],
   ]) {
     for (const cmd of Object.values(data)) cmd.expected = expected;
-    poll(0, '', { preload, overrides: { ...env, DY_CDP_ENDPOINT: endpoint } });
+    poll(0, '', { preload, overrides: { LIVE_OPS_WORKSPACE: '', ...env, DY_CDP_ENDPOINT: endpoint } });
   }
   data['heat-tasks'].code = 3;
   data['heating-list'].code = 79;
@@ -452,6 +480,84 @@ function pairFixture(t) {
   Object.assign(data['heating-list'], { status: 'all-including-deleted', rows: [{ id: '71', metrics: { cost: 45 } }, { id: '72', metrics: { cost: 55 } }], total: 2, returned: 2 });
   return { ...fixtureData, views, videos, volume, active, paused, setMetrics, setTime };
 }
+
+test('切换主计划时复用本轮另一计划的全量任务，身份与原始指标只存本机，切账号不沿用旧模块', t => {
+  const { poll, file, data, day, read } = pairFixture(t);
+  const overrides = { DY_EXPECT_AAVID: '91110001', DY_EXPECT_SHOP_ID: '92220002' };
+  const row = {
+    name: '任务', status: { group: 'paused' }, durationHours: 1.5, startTime: 100, endTime: 5500,
+    materials: [{ kind: 'video', materialId: '12345', invalid: false }],
+    metrics: { stat_cost_for_roi2_assist: { value: 0 }, show_cnt_for_roi2_assist: { value: 18 },
+      click_cnt_for_roi2_assist: { value: 3, known: false }, total_prepay_and_pay_order_roi2_assist: { value: 4.5 } },
+  };
+  const tasks = data['heat-tasks'];
+  Object.assign(tasks, { rows: Array.from({ length: 531 }, (_, i) => ({ ...row, id: String(1000 + i) })),
+    returned: 531, total: 531, materialsComplete: true, filterIds: [], moduleErrors: [],
+    notes: ['返回完整', { moduleErrors: [], statsMissing: false }] });
+  const snap = poll(0, '', { overrides });
+  assert.equal(snap.meta.planId, '22');
+  assert.equal(snap.recap.main.aavid, overrides.DY_EXPECT_AAVID);
+  const other = snap.recaps['21'];
+  assert.equal(other.main.aavid, overrides.DY_EXPECT_AAVID);
+  assert.equal(other.main.shopId, overrides.DY_EXPECT_SHOP_ID);
+  assert.equal(other.main.主计划.id, '21');
+  assert.equal(other.tasks.planId, '21');
+  assert.equal(other.tasks.rows.length, 531);
+  assert.deepEqual(other.tasks.notes, tasks.notes);
+  assert.deepEqual(other.tasks.filterIds, []);
+  assert.deepEqual(other.tasks.moduleErrors, []);
+  assert.deepEqual(other.tasks.rows.at(-1), { ...row, id: '1530', materialsComplete: true, metrics: {
+    stat_cost_for_roi2_assist: 0, show_cnt_for_roi2_assist: 18, click_cnt_for_roi2_assist: null,
+    total_prepay_and_pay_order_roi2_assist: 4.5 } });
+  assert.equal(fs.readFileSync(file('calls'), 'utf8').split('\n').filter(l => l.includes('heat-tasks')).length, 1);
+  assert.doesNotMatch(JSON.stringify(read('daily/' + day + '.json')), /91110001|92220002|recaps/);
+  tasks.code = 1;
+  const changed = poll(0, '', { overrides: { ...overrides, DY_EXPECT_SHOP_ID: '93330003' } });
+  assert.equal(changed.recaps['21'].tasks.status, 'error');
+  assert.deepEqual(changed.recaps['21'].tasks.rows, []);
+  assert.equal(changed.recaps['21'].sections.heat.readAt, null);
+});
+
+test('仅零消耗零成交的失效挂载可按剩余有效项识别，保留原始明细且不误分历史数据', t => {
+  const { poll, heat, data } = fixture(t);
+  const valid = { materialId: '123', kind: 'video', invalid: false };
+  const old = { materialId: '456', kind: 'video', invalid: true };
+  const base = { stat_cost_for_roi2_assist: 0, total_pay_order_count_for_roi2_assist: 0,
+    total_pay_order_gmv_include_coupon_for_roi2_assist: 0 };
+  const changes = [{}, { stat_cost_for_roi2_assist: 1 }, { total_pay_order_count_for_roi2_assist: 1 },
+    { total_pay_order_gmv_include_coupon_for_roi2_assist: 10 }, { total_order_settle_amount_for_roi2_1h_assist: 2 },
+    { total_pay_order_count_for_roi2_assist: { value: 0, known: false } }];
+  const rows = changes.map((change, i) => ({ ...heat, id: String(i + 1), materials: [old, valid, old], metrics: { ...base, ...change } }));
+  for (const materials of [[old], [old, { ...valid, invalid: null }], [old, valid, { kind: 'room', invalid: false }],
+    [old, { ...valid, materialId: null }], [old, valid]]) {
+    rows.push({ ...heat, id: String(rows.length + 1), materials, metrics: base });
+  }
+  Object.assign(data['heat-tasks'], { rows, total: rows.length, returned: rows.length, missingMaterialIds: ['11'] });
+  const result = poll();
+  assert.deepEqual(result.chase.dieTou.running.map(r => [r.id, r.materialIds]), [['1', ['123']]]);
+  assert.equal(result.chase.unknown.running.length, rows.length - 1);
+  assert.deepEqual(result.recap.tasks.rows[0].materials, rows[0].materials);
+  assert.equal(result.recap.tasks.rows[0].materialsComplete, true);
+  assert.ok(result.recap.tasks.rows.slice(1).every(r => r.materialsComplete === false));
+  assert.equal(result.recap.tasks.materialsComplete, false);
+});
+
+test('全域基础与追投分别保留支付和净成交 ROI，缺失或无消耗不能冒充真实零', t => {
+  const { poll, plan, data } = fixture(t);
+  const views = data['uni-live-campaigns'].listings;
+  Object.assign(views[0], { rows: [plan], returned: 1, total: 1 });
+  Object.assign(views[2], { rows: [], returned: 0, total: 0 });
+  const metrics = {
+    basic_stat_cost_for_roi2_v2: 10, additional_delivery_stat_cost_for_roi2_assist: 5,
+    total_pay_order_gmv_include_coupon_for_roi2: 75, additional_delivery_total_pay_order_gmv_include_coupon_for_roi2_assist: 30,
+    total_order_settle_amount_for_roi2_1h: 50, additional_delivery_total_order_settle_amount_for_roi2_1h_assist: 10,
+  };
+  const rows = [{ materialId: '111', metrics }, { materialId: '222', metrics: { basic_stat_cost_for_roi2_v2: 0 } }];
+  Object.assign(data['plan-live-videos'], { rows, total: rows.length, returned: rows.length });
+  const { videoMain, videoAssist } = poll();
+  assert.deepEqual(videoMain.map(r => [r.payRoi, r.roi]), [[4.5, 4], [null, null]]);
+  assert.deepEqual(videoAssist.map(r => [r.payRoi, r.roi]), [[6, 2]]);
+});
 
 test('仅放量和零计划可发布，放量不发调控请求，区分缺指标、真实零与不支持', t => {
   const { poll, file, views, volume } = pairFixture(t);
@@ -649,4 +755,205 @@ test('平台分时按素材和时段独立保留，零与缺失不同，不接�
   const last = poll();
   assert.equal(last.meta.sections.hourly.status, 'empty');
   assert.deepEqual(last.videoMain[0].hourly, []);
+});
+
+test('整点按北京时间，工作区迁移后身份与短号同时生效，净成交不靠 ROI 反推', t => {
+  const { data, heat, poll, file, write, day } = fixture(t, false);
+  fs.mkdirSync(file('sessions'));
+  write('limits.json', { account: { cdp_endpoint: 'http://127.0.0.1:9', expect_aavid: '2222', expect_shop_id: '3333' }, runtime: {} });
+  write('sessions/' + day + '-index.json', { map: { 1: 8 }, retired: [] });
+  for (const cmd of Object.values(data)) cmd.expected = ['2222', '3333'];
+  data['uni-live-campaigns'].readAt = day + 'T02:02:00Z';
+  heat.metrics.total_prepay_and_pay_settle_roi2_1h_assist = { value: 2 };
+  const overrides = { TZ: 'Asia/Kathmandu', LIVE_OPS_WORKSPACE: file('.') };
+  const fresh = poll(0, '', { overrides });
+  assert.deepEqual(fresh.hourlyRatio.map(x => x.hour), ['10:00', '当前']);
+  assert.equal(fresh.chase.unknown.running[0].shortNo, 8);
+  assert.equal(fresh.chase.unknown.netGmv, null);
+  assert.equal(fresh.overviewRows[4].netRoi, null);
+  data['uni-live-campaigns'].readAt = day + 'T03:15:00Z';
+  const next = poll(0, '', { overrides });
+  assert.deepEqual(next.hourlyRatio.map(x => x.hour), ['10:00', '当前']);
+  for (const cmd of Object.values(data)) cmd.expected = ['2222', '4444'];
+  const other = poll(0, '', { overrides: { ...overrides, DY_EXPECT_SHOP_ID: '4444' } });
+  assert.equal(other.chase.unknown.running[0].shortNo, null);
+});
+
+test('坏流水留档并恢复记录，老流水归档并且另一个采集者不改快照', t => {
+  const { write, read, poll, file, plan } = fixture(t);
+  poll();
+  fs.writeFileSync(file('ops-log.json'), '{');
+  plan.roi2Goal = 5;
+  const latest = poll();
+  assert.equal(latest.opsLog.length, 1);
+  const names = () => fs.readdirSync(file('.'));
+  assert.equal(fs.readFileSync(file(names().find(n => n.startsWith('ops-log.json.corrupt-'))), 'utf8'), '{');
+  write('ops-log.json', Array.from({ length: 5001 }, (_, i) => ({ day: '2026-12-15', text: String(i) })));
+  poll();
+  assert.equal(read('ops-log.json').length, 5000);
+  assert.equal(read(names().find(n => n.startsWith('ops-history-')))[0].text, '5000');
+  const before = read('live.json');
+  fs.mkdirSync(file('.collector.lock'));
+  write('.collector.lock/' + process.pid, {});
+  poll(1);
+  assert.deepEqual(read('live.json'), before);
+  assert.ok(fs.existsSync(file('.collector.lock/' + process.pid)));
+});
+
+test('禁止非加密上报，内网仅允许已连接的指定对端并绑定隧道源地址', t => {
+  const { poll, file } = fixture(t);
+  const record = file('transmissions');
+  // 替换两种网络出口和系统查询，整个用例不接触外部主机。
+  fs.writeFileSync(file('transport.mjs'), `
+    import fs from 'node:fs';
+    import { EventEmitter } from 'node:events';
+    import { syncBuiltinESMExports } from 'node:module';
+    import http from 'node:http';
+    import cp from 'node:child_process';
+    import os from 'node:os';
+    import { promisify } from 'node:util';
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const mode = process.env.MODE;
+    const save = value => fs.appendFileSync(${JSON.stringify(record)}, value + '\\n');
+    const execFile = cp.execFile;
+    cp.execFile = (...args) => execFile(...args);
+    cp.execFile[promisify.custom] = async () => ({ stdout: JSON.stringify({
+      BackendState: mode === 'stopped' ? 'Stopped' : 'Running',
+      Self: { Online: true, TailscaleIPs: ['100.64.0.1'] },
+      Peer: { a: { Online: mode !== 'offline', TailscaleIPs: ['100.64.0.2'] } }
+    }) });
+    os.networkInterfaces = () => ({ [mode === 'missing' ? 'Ethernet' : 'Tailscale']: [{ address: '100.64.0.1' }] });
+    http.request = (url, opts, done) => {
+      const req = new EventEmitter();
+      req.end = () => {
+        save('隧道 ' + opts.localAddress + ' ' + opts.agent);
+        done({ resume() {}, statusCode: 302 });
+      };
+      return req;
+    };
+    globalThis.fetch = async (_, opts) => { save('常规 ' + opts.redirect); return {status: 200}; };
+    syncBuiltinESMExports();
+  `);
+  const run = (url, MODE = 'normal') => poll(0, url, { overrides: { MODE }, preload: ['--import', pathToFileURL(file('transport.mjs')).href] });
+  for (const mode of ['offline', 'missing', 'stopped']) run('http://100.64.0.2/', mode);
+  run('http://100.64.0.3/');
+  run('http://example.invalid/');
+  assert.ok(!fs.existsSync(record));
+  run('http://100.64.0.2/');
+  run('https://example.invalid/');
+  run('http://127.0.0.1/');
+  assert.deepEqual(fs.readFileSync(record, 'utf8').trim().split('\n'), ['隧道 100.64.0.1 false', '常规 error', '常规 error']);
+});
+
+test('账号缺失或仅有单个标识时不允许继承追投，分区异常只更新实时页面', t => {
+  const { poll, data, read, day } = fixture(t, false);
+  for (const overrides of [{}, { DY_EXPECT_AAVID: '1111' }, { DY_EXPECT_SHOP_ID: '2222' }]) {
+    data['heat-tasks'].complete = true;
+    const good = poll(0, '', { overrides });
+    assert.equal(good.recap.tasks.rows.length, 1);
+    const daily = 'daily/' + day + '.json';
+    const last = read(daily);
+    data['heat-tasks'].complete = false;
+    const current = poll(0, '', { overrides });
+    assert.equal(current.meta.sections.heat.status, 'error');
+    assert.equal(current.meta.sections.heat.readAt, null);
+    assert.deepEqual(current.recap.tasks.rows, []);
+    assert.deepEqual(read(daily), last);
+  }
+});
+
+test('锁公布时已带进程号，过期空锁和退出进程可回收，新空锁不可抢占', t => {
+  const { poll, file } = fixture(t);
+  const lock = file('.collector.lock');
+  fs.mkdirSync(lock);
+  assert.equal(poll(1), null);
+  fs.utimesSync(lock, new Date(0), new Date(0));
+  fs.writeFileSync(file('watch-lock.mjs'), `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import assert from 'node:assert/strict';
+    const rename = fs.renameSync;
+    fs.renameSync = (src, dst) => {
+      if (path.basename(dst) === '.collector.lock') {
+        assert.deepEqual(fs.readdirSync(src), [String(process.pid)]);
+        fs.writeFileSync(path.join(process.env.DASHBOARD_DATA_DIR, 'published'), '');
+      }
+      return rename(src, dst);
+    };
+  `);
+  poll(0, '', { preload: ['--import', pathToFileURL(file('watch-lock.mjs')).href] });
+  assert.ok(fs.existsSync(file('published')));
+  assert.ok(!fs.existsSync(lock));
+  const { pid } = spawnSync(process.execPath, ['-e', '']);
+  fs.mkdirSync(lock);
+  fs.writeFileSync(path.join(lock, String(pid)), '');
+  poll();
+  assert.ok(!fs.existsSync(lock));
+});
+
+test('换店后两次空轮均不继承原店日档的视频，原完整日档仍可用', t => {
+  const { plan, data, poll, read, day } = fixture(t);
+  const listings = data['uni-live-campaigns'].listings;
+  [listings[0].rows, listings[2].rows] = [listings[2].rows, listings[0].rows];
+  for (const listing of listings) listing.returned = listing.total = listing.rows.length;
+  Object.assign(data['plan-live-videos'], { rows: [{ materialId: '888', metrics: {} }], returned: 1, total: 1 });
+  const first = poll();
+  assert.equal(first.videoMain.length, 1);
+  const path = 'daily/' + day + '.json';
+  const daily = read(path);
+  plan.status.deliveryTypeName = 'Disable';
+  plan.stats.overall.costYuan = 0;
+  data['heating-list'].complete = false;
+  for (let i = 0; i < 2; i++) {
+    const current = poll(0, '', { overrides: { DY_EXPECT_SHOP_ID: '33330000' } });
+    assert.equal(current.meta.sections.heating.status, 'error');
+    assert.deepEqual(current.videoMain, []);
+    assert.deepEqual(read(path), daily);
+  }
+});
+
+test('回收空锁后另一个进程抢先持锁，本轮退出且不清理对方目录', t => {
+  const { poll, file } = fixture(t);
+  const lock = file('.collector.lock');
+  fs.mkdirSync(lock);
+  fs.utimesSync(lock, new Date(0), new Date(0));
+  fs.writeFileSync(file('race.mjs'), `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    const rename = fs.renameSync;
+    fs.renameSync = (src, dst) => {
+      if (path.basename(dst) === '.collector.lock') {
+        const rival = fs.mkdtempSync(dst + '.');
+        fs.writeFileSync(path.join(rival, String(process.ppid)), '');
+        rename(rival, dst);
+      }
+      return rename(src, dst);
+    };
+  `);
+  assert.equal(poll(1, '', { preload: ['--import', pathToFileURL(file('race.mjs')).href] }), null);
+  assert.deepEqual(fs.readdirSync(lock), [String(process.pid)]);
+  assert.ok(!fs.existsSync(file('calls')));
+});
+
+test('停播和后续告警的上报正文均不包含本机账号', t => {
+  const { data, poll, file } = fixture(t);
+  Object.assign(data['uni-live-campaigns'].listings[2], { rows: [], total: 0, returned: 0 });
+  fs.writeFileSync(file('capture.mjs'), `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import { gunzipSync } from 'node:zlib';
+    globalThis.fetch = async (_, opts) => {
+      fs.appendFileSync(path.join(process.env.DASHBOARD_DATA_DIR, 'payload'), gunzipSync(opts.body) + '\\n');
+      return { status: 200 };
+    };
+  `);
+  const run = status => poll(status, 'http://127.0.0.1:9/', {
+    preload: ['--import', pathToFileURL(file('capture.mjs')).href],
+  });
+  assert.ok(run(0).recapAccount);
+  data['uni-live-campaigns'].complete = false;
+  run(1);
+  const body = fs.readFileSync(file('payload'), 'utf8');
+  assert.equal(body.trim().split('\n').length, 2);
+  assert.doesNotMatch(body, /recapAccount|11110000|22220000/);
 });

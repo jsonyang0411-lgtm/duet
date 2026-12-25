@@ -4,13 +4,13 @@ import {
 } from './plan-view.mjs';
 
 (() => {
-  const qs = new URLSearchParams(location.search);
-  const authKey = qs.get('key') || '';
-  const apiUrl = (path) => {
-    path = '.' + path;
-    if (!authKey) return path;
-    return path + (path.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(authKey);
-  };
+  // 旧书签中的口令不再转发给任何接口。
+  const locationUrl = new URL(location.href);
+  if (locationUrl.searchParams.has('key')) {
+    locationUrl.searchParams.delete('key');
+    history.replaceState(null, '', locationUrl);
+  }
+  const apiUrl = path => '.' + path;
 
   let rootData = null;
   let liveData = null;
@@ -600,7 +600,9 @@ import {
     if (!liveData) return;
     const mode = document.getElementById('chase-filter').value;
     const quick = document.getElementById('chase-order-filter').value;
-    const { chase, meta } = liveData;
+    const { meta } = liveData;
+    const chase = liveData.chase || {};
+    const boosts = Array.isArray(chase.boost) ? chase.boost : [];
     const sections = [['heat', '追投'], ['search', '搜索'], ['boost', '一键起量']];
     const unsupported = sections.every(([key]) => meta.sections?.[key]?.status === 'unsupported');
     byId('chase-status').textContent = sections.map(([key, label]) => {
@@ -612,7 +614,7 @@ import {
     byId('chase-filter').closest('.inline-controls').hidden = unsupported;
     if (unsupported) return;
     const groupsHtml = [];
-    const staleRow = row => stale || meta.sections?.[row.category === '一键起量' ? 'boost' : 'heat']?.status === 'error';
+    const staleRow = row => stale || meta.sections?.[row.category === '一键起量' ? 'boost' : row.category === '搜索' ? 'search' : 'heat']?.status === 'error';
     const matchesQuick = (row) => quick === 'all'
       || (quick === 'positive' && Number(row.ord) > 0)
       || (quick === 'zero' && row.ord === 0)
@@ -636,6 +638,7 @@ import {
       return td(t.bidYuan ?? '', bid, 'num') + td(t.budget, budget, 'num');
     };
     const pushGroup = (label, grp, isKongBen = false) => {
+      if (!Array.isArray(grp?.running) || !Array.isArray(grp?.ended)) return;
       const list = (mode === 'all' ? [...grp.running, ...grp.ended] : grp.running)
         .filter(matchesQuick)
         .sort((a, b) => naturalCompare(a.videoTitles?.join('、') || a.name, b.videoTitles?.join('、') || b.name) || naturalCompare(a.name, b.name));
@@ -682,7 +685,7 @@ import {
     if (chase.unknown) pushGroup('放量·素材未知', chase.unknown);
     pushGroup('铺底', chase.puDi);
     pushGroup('控本', chase.kongBen, true);
-    if (chase.boost?.length) pushGroup('一键起量', { running: chase.boost.filter(t => t.isRunning), ended: chase.boost.filter(t => !t.isRunning) });
+    if (boosts.length) pushGroup('一键起量', { running: boosts.filter(t => t.isRunning), ended: boosts.filter(t => !t.isRunning) });
 
     const searchRows = (chase.search || []).filter(matchesQuick).sort((a, b) => naturalCompare(a.name, b.name));
     if (searchRows.length) {
@@ -707,14 +710,17 @@ import {
     table.insertAdjacentHTML('beforeend', groupsHtml.length ? groupsHtml.join('') : '<tbody><tr><td colspan="12">没有符合当前筛选条件的任务</td></tr></tbody>');
     applyTableSort(table);
 
-    const volume = [chase.dieTou, chase.liveHeat, chase.puDi, chase.unknown].filter(Boolean);
+    const volume = [chase.dieTou, chase.liveHeat, chase.puDi];
+    if (chase.unknown) volume.push(chase.unknown);
+    const hasBoost = Array.isArray(chase.boost) && !['unsupported', 'skipped', 'error'].includes(meta.sections?.boost?.status);
     const summary = list => {
+      if (list.some(row => !row) || ['unsupported', 'skipped', 'error'].includes(meta.sections?.heat?.status)) return '追投数据不完整';
       const cost = sum(list, 'cost');
-      return `消耗 ${money(cost)}，成交 ${fmtInt(sum(list, 'ord'))} 单，平均 ROI ${fmt(ratio(sum(list, 'gmv'), cost))}`;
+      return `消耗 ${money(cost)}，成交 ${fmtInt(sum(list, 'ord'))} 单，支付 ROI ${cost > 0 ? fmt(ratio(sum(list, 'gmv'), cost)) : '-'}`;
     };
     document.getElementById('chase-foot').textContent =
       `放量合计（含铺底）：${summary(volume)} ｜ ` +
-      `追投合计（放量 + 控本 + 一键起量）：${summary([...volume, chase.kongBen, ...(chase.boost || [])])}`;
+      `追投合计（放量 + 控本${hasBoost ? ' + 一键起量' : '，不含一键起量'}）：${summary([...volume, chase.kongBen, ...(hasBoost ? boosts : [])])}`;
   }
 
   // 6. 渲染下播短视频单独报表（主计划 vs 追投）
@@ -1014,7 +1020,7 @@ import {
       authInput.value = '';
       await Promise.all([fetchLive(), initDays()]);
     } else {
-      authErr.textContent = '口令不正确，请重试';
+      authErr.textContent = res.status === 429 ? '尝试过多，请稍后重试' : '口令不正确，请重试';
     }
   });
 
@@ -1060,7 +1066,7 @@ import {
     await Promise.all([fetchLive(), loadVideoReport(currentScope, currentFilter)]);
   });
 
-  const requestedTab = qs.get('tab');
+  const requestedTab = locationUrl.searchParams.get('tab');
   if (['live', 'plans', 'videos'].includes(requestedTab)) {
     document.querySelector(`.seg-btn[data-tab="${requestedTab}"]`).click();
   }

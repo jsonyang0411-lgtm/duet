@@ -5,6 +5,7 @@ import gzip
 import json
 import os
 import re
+import tempfile
 import threading
 from collections import defaultdict
 from pathlib import Path
@@ -16,15 +17,28 @@ from .recap_observed import unified_actions
 from .recap_report import render, fmt, count
 
 
-def _save(path, value):
+_archive_lock = threading.Lock()
+
+
+def _publish(path, data, *, exclusive=False):
     path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+        if exclusive:
+            os.link(temp, path)
+        else:
+            os.replace(temp, path)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def _save(path, value):
     data = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
     if path.suffix == ".gz":
         data = gzip.compress(data, compresslevel=1, mtime=0)
-    temp = path.with_suffix(f".{threading.get_ident()}.tmp")
-    with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as out:
-        out.write(data)
-    os.replace(temp, path)
+    _publish(path, data)
 
 
 def _key(value):
@@ -52,16 +66,23 @@ class Recorder:
 
     def __init__(self, engine, state):
         self.engine = engine
-        self.state = state
+        self.lock = threading.Lock()
+        self.publish(state.get("session"))
         self.local = threading.local()
         engine.recap_sink = self.observe
 
     def begin(self):
         self.local.pending = []
 
+    def publish(self, session):
+        # 仅巡检线程发布场次副本，查询线程不跨线程读取巡检中的可变字典。
+        with self.lock:
+            self.session = dict(session) if session else None
+
     def finish(self, session):
-        pending, self.local.pending = getattr(self.local, "pending", []), None
+        pending, self.local.pending = getattr(self.local, "pending", None) or [], None
         if session:
+            self.publish(session)
             for frame in pending:
                 self.write(session, frame)
 
@@ -79,14 +100,24 @@ class Recorder:
             if not frame["rows"]:
                 return
             suffix = "part-" + _key(frame["rows"][0]["id"])
-        name = f"{_key(frame['at'])}-{frame['kind']}-{suffix}.json.gz"
-        path = directory / "samples" / name
-        if not path.exists():
+        name = f"{_key(frame['at'])}-{frame['kind']}-{suffix}"
+        path = directory / "samples" / f"{name}.json.gz"
+        # 同一时刻的并发回读不能互相覆盖。相同快照再次命中时不重复落盘。
+        with self.lock:
+            index = 0
+            while path.exists():
+                with gzip.open(path, "rt", encoding="utf-8") as src:
+                    previous = json.load(src)
+                if dict(previous, seen_at=None) == dict(frame, seen_at=None):
+                    return
+                index += 1
+                path = directory / "samples" / f"{name}-{index:04d}.json.gz"
             _save(path, frame)
 
     def observe(self, command, data, args, now):
         pending = getattr(self.local, "pending", None)
-        session = self.state.get("session")
+        with self.lock:
+            session = self.session
         if pending is None and not session:
             return
 
@@ -106,11 +137,17 @@ class Recorder:
                     record(kind, raw, "看板/" + kind, raw.get("readAt") or data["observed_at"])
         elif command == "plan-roi-log" and session and "--id" in args:
             plan = args[args.index("--id") + 1]
-            complete = (data.get("planId") == plan and data.get("listKey") == "present"
-                        and data.get("returned", len(data["rows"])) == len(data["rows"])
-                        and all(r.get("modifyTs") for r in data["rows"]))
-            rows = [{"at": stamp(r["modifyTs"]), "before": r.get("beforeRoi2Goal")}
-                    for r in data["rows"] if complete and r.get("modifyTs")]
+            raw = data.get("rows")
+            complete = (data.get("planId") == plan and data.get("listKey") == "present" and isinstance(raw, list)
+                        and data.get("complete", True) is True and data.get("readToEnd", True) is True
+                        and not any(data.get(k) for k in ("duplicateIds", "totalExceeded", "moduleErrors", "filterIds"))
+                        and all(data.get(k) in (None, len(raw)) for k in ("returned", "total"))
+                        and all(isinstance(r, dict) and r.get("modifyTs") for r in raw))
+            try:
+                rows = [{"at": stamp(r["modifyTs"]), "before": r.get("beforeRoi2Goal")}
+                        for r in raw] if complete else []
+            except (ValueError, TypeError, AttributeError):
+                complete, rows = False, []
             self.write(session, {"kind": "roi_log", "at": stamp(now), "seen_at": stamp(now), "plan": plan,
                                  "day": stamp(now)[:10], "complete": complete, "source": command,
                                  "rows": sorted(rows, key=lambda r: r["at"])})
@@ -134,7 +171,8 @@ class Recorder:
                 command_label = command + "/" + status
             else:
                 command_label = command
-            partial = command == "heating-list" and bool(data.get("filterIds"))
+            partial = ((command == "heating-list" and bool(data.get("filterIds")))
+                       or (command == "heat-tasks" and "--task" in args))
             record(SOURCES[command], data, command_label, partial=partial)
 
 
@@ -160,9 +198,9 @@ def _subtract(end, start):
     out = dict(end)
     for field in (*MEASURES, "views", "shows"):
         out[field] = difference(end.get(field), start.get(field))
+        if out[field] is not None and out[field] < 0:
+            out[field] = None
     out.update(net_roi=ratio(out["net"], out["cost"]), refund_percent=None)
-    if (out["cost"] or 0) < 0:
-        out["cost"] = None
     return out
 
 
@@ -173,19 +211,21 @@ def _since_first(frames):
         if frame.get("partial"):
             continue
         key = (frame["kind"], frame.get("filter"))
-        base = bases.setdefault(key, frame)
+        if frame["complete"]:
+            bases.setdefault(key, frame)
+        base = bases.get(key, {"rows": [], "complete": False})
         out = dict(frame)
         if frame["kind"] == "main":
             for field in ("basic", "overall"):
-                out[field] = _subtract(frame[field], base[field])
+                out[field] = _subtract(frame[field], base.get(field, {}))
             out["marketing"] = {}
         else:
             prior = {r["id"]: r for r in base["rows"]}
             out["rows"] = [_subtract(row, prior[row["id"]]) if row["id"] in prior else row
-                           if base["complete"] and row.get("created", "") >= base["at"] else _subtract(row, {})
+                           if base["complete"] and base["at"] <= (row.get("created") or "") <= frame["at"] else _subtract(row, {})
                            for row in frame["rows"]]
             if "room_stats" in frame:
-                out["room_stats"] = _subtract(frame["room_stats"], base["room_stats"])
+                out["room_stats"] = _subtract(frame["room_stats"], base.get("room_stats", {}))
         yield out
 
 
@@ -236,6 +276,11 @@ def assign_actions(reports, actions):
 
 def archive(root, session, frames, closed, *, actions=(), advice=(), appendix="", manual=()):
     """版本只追加。报告用同一批已落盘读数，复核不会改写原报告或发通知。"""
+    with _archive_lock:
+        return _archive(root, dict(session), frames, closed, actions, advice, appendix, manual)
+
+
+def _archive(root, session, frames, closed, actions, advice, appendix, manual):
     from .recap_actions import evaluate, verified_creations
     closed = stamp(closed)
     folder = session_dir(root, session)
@@ -284,7 +329,11 @@ def archive(root, session, frames, closed, *, actions=(), advice=(), appendix=""
                                            for r in reports], "summary": text[:1500],
               "advice": list(advice), "revision": revision}
     target = Path(root) / "sessions" / filename
-    with os.fdopen(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w", encoding="utf-8") as out:
-        out.write(text)
-    _save(path, report)
+    # 完整正文先就位，版本索引最后发布。失败只回滚本次创建的文件，不覆盖已有复盘。
+    _publish(target, text.encode(), exclusive=True)
+    try:
+        _save(path, report)
+    except Exception:
+        target.unlink()
+        raise
     return report

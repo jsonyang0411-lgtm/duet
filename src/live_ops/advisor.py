@@ -24,6 +24,7 @@ import logging
 import re
 import time
 import unicodedata
+from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
@@ -34,8 +35,8 @@ from src.agent.words import SCRUBBED
 
 from . import trace
 from .recap_history import history, matching, weekly
-from .context import prefetch_body, spoken, material_clue, rebuild_changes
-from .commands import (RequestError, add_forecast, budget_text, cards_text, command_target, preview_error,
+from .context import local_reply, prefetch_body, spoken, material_clue, rebuild_changes, video_only, wants_fresh
+from .commands import (VIDEO_RANK, RequestError, add_forecast, budget_text, cards_text, command_target, preview_error, read_command,
                        rebuild_plans, request_kind, requested_edit, stack_plans)
 from .settings import ROOT
 from .store import ADVICE_CATEGORIES
@@ -220,6 +221,7 @@ class Advisor:
         self._request = ""
         self._bids = None
         self._pairs = []
+        self._video_only = False
         self._single_video = False
         self._clarify = ""
         self._turn_target: Dict[str, str] = {}
@@ -272,8 +274,9 @@ class Advisor:
             return engine_call(lambda: self.engine.doctor()[0])
 
         def _snapshot(ctx: Ctx, args: dict) -> ToolResult:
-            fresh = args.get("fresh") is True
-            return engine_call(lambda: self.engine.snapshot(fresh=fresh, **self._target(args)))
+            fresh = args.get("fresh") is True or (self._video_only and wants_fresh(self._request))
+            return engine_call(lambda: self._scope_snapshot(
+                self.engine.snapshot(fresh=fresh, **self._target(args))))
 
         def _trend(ctx: Ctx, args: dict) -> ToolResult:
             limit = min(24, max(2, int(args.get("limit") or 8)))
@@ -288,20 +291,31 @@ class Advisor:
                         raise ToolError("周报起始日请使用 YYYY-MM-DD")
                 rows = history(sessions, limit=limit, **{k: args.get(k, "") for k in ("material_id", "task_id", "query")})
                 return ToolResult(json.dumps(rows, ensure_ascii=False), untrusted=True)
-            rows = []
+            current = self._scope_snapshot(self.engine.snapshot(fresh=False, **self._turn_target))
+            scope = self._recap_scope
+            rows = deque(maxlen=limit)
             for file in sorted((Path(self.settings.workspace) / "sessions").glob("*.jsonl"))[-3:]:
                 try:
-                    for line in file.read_text(encoding="utf-8").splitlines()[-limit:]:
-                        row = json.loads(line)
-                        rows.append({k: row.get(k) for k in ("plan_id", "live_plan_id", "scene", "action", "state", "budget_delta_yuan", "at")})
+                    with file.open(encoding="utf-8") as stream:
+                        for line in stream:
+                            try:
+                                row = json.loads(line)
+                            except ValueError:
+                                continue
+                            if (not isinstance(row, dict) or not scope.get("plan_id") or not scope.get("scene")
+                                    or row.get("account_digest") != scope["account"]
+                                    or row.get("live_plan_id") != scope["plan_id"] or row.get("scene") != scope["scene"]):
+                                continue
+                            rows.append({k: row.get(k) for k in (
+                                "plan_id", "live_plan_id", "scene", "action", "state", "budget_delta_yuan", "at")})
                 except (OSError, ValueError):
                     continue
-            current = self.engine.snapshot(fresh=False, **self._turn_target)
             return ToolResult(json.dumps({"current": current.get("summary_text"), "deltas": current.get("deltas"),
-                                          "recent_writes": rows[-limit:]}, ensure_ascii=False))
+                                          "recent_writes": list(rows)}, ensure_ascii=False))
 
         def _videos(ctx: Ctx, args: dict) -> ToolResult:
-            return engine_call(lambda: self.engine.videos(fresh=args.get("fresh") is True, **self._target(args)))
+            fresh = args.get("fresh") is True or (self._video_only and wants_fresh(self._request))
+            return engine_call(lambda: self.engine.videos(fresh=fresh, **self._target(args)))
 
         def _ledger(ctx: Ctx, args: dict) -> ToolResult:
             return engine_call(self._ledger)
@@ -353,7 +367,9 @@ class Advisor:
                 if not self._turn_plan_ids:
                     self._failures["clarify"] = self._clarify
                 raise ToolError(self._clarify)
-            if self._kind == "rebuild" and action != "rebuild":
+            # 重建校验失败后仍不能拆成单独新建或关停，但其他已核对的独立编辑不受误调影响。
+            if ("rebuild" in self._failures and action in ("heat_start", "heat_stop")
+                    or self._kind == "rebuild" and action != "rebuild"):
                 if self._turn_plan_ids:
                     raise ToolError("已有重建卡，不能另行拆卡。")
                 self._failures.setdefault("rebuild", "重建须先核对全部旧任务，不能拆开出卡。请核实原任务编号。")
@@ -426,7 +442,6 @@ class Advisor:
             if self._tasks is not None:
                 if self._turn_plan_ids:
                     raise ToolError("本轮已有卡片，不能把重建拆到不同组。")
-                self._kind = "rebuild"  # 即使本次核对失败，也不能回退到单独关停或新建。
 
             def run():
                 refs = args.get("ref")
@@ -434,7 +449,9 @@ class Advisor:
                 ids = [key[-1] for key in keys]
                 _, body = command_target(self._request)
                 count = re.search(r"(?<![第\d])(\d+|[一二两三四五六七八九十])\s*条", body)
-                if count and count[1].translate(str.maketrans("一二两三四五六", "1223456")) != str(len(ids)):
+                digits = str.maketrans("一二两三四五六七八九", "1223456789")
+                digits[ord("十")] = "10"
+                if count and count[1].translate(digits) != str(len(ids)):
                     raise RequestError("重建数量不符，请一次传入全部旧任务编号")
                 explicit = {self.engine.task_id(t) for t in re.findall(r"#\d+", body)}
                 for group in re.findall(r"(?:任务(?:编号|ID)?|重建|关停?|结束)\s*((?:#?\d+[,、 ]+)*#?\d+)", body, re.I):
@@ -445,6 +462,8 @@ class Advisor:
                 if self._request:
                     changes = rebuild_changes(self._request, changes)
                 plans = rebuild_plans(self.engine, self.store, ids, source="ai", target=target, changes=changes)
+                if self._tasks is not None:
+                    self._kind = "rebuild"
                 ids = [p["plan_id"] for p in plans]
                 self._turn_plan_ids.extend(ids)
                 self._remember_tasks(keys, "rebuild", ids[0])
@@ -507,7 +526,8 @@ class Advisor:
     def _record_proposal(self, *, category: str, summary: str, group_id: str = "", plan_ids=()) -> None:
         self.store.record_advice(
             day=self.engine.day(), model=str(self.settings.provider.get("model") or ""),
-            kind="proposal", category=category, summary=summary, group_id=group_id, plan_ids=plan_ids)
+            kind="proposal", category=category, summary=summary, group_id=group_id, plan_ids=plan_ids,
+            scope=self._recap_scope)
 
     def _task_keys(self, refs, params):
         requested = self._target(params)
@@ -556,7 +576,8 @@ class Advisor:
                 signature.update(plan_id=main["id"], scene=main["scene"])
             if isinstance(signature.get("videos"), list):
                 signature["videos"] = sorted(str(v) for v in signature["videos"])
-        key = json.dumps([action, signature], sort_keys=True, ensure_ascii=False)
+        # 明确要求两条控本时，按尚未消耗的档位区分同价两条；普通重复调用仍复用原卡。
+        key = json.dumps([action, signature, len(self._bids or [])], sort_keys=True, ensure_ascii=False)
         if key in self._seen_proposals:
             return self._seen_proposals[key]
         plan = self.engine.prepare(action, request, source="ai")
@@ -581,7 +602,7 @@ class Advisor:
             return False
         category = category if category in ADVICE_CATEGORIES else "其他"
         row = self.store.record_advice(day=self.engine.day(), model=str(self.settings.provider.get("model") or ""),
-                                       kind="verbal", category=category, summary=summary)
+                                       kind="verbal", category=category, summary=summary, scope=self._recap_scope)
         if not row:
             return False
         self._turn_verbal_ids.append(row["advice_id"])
@@ -593,9 +614,17 @@ class Advisor:
             self._record_verbal(category.strip(), summary)
         return re.sub(r"\n{3,}", "\n\n", _ADVICE_LINE.sub("", text or "")).strip()
 
+    def _scope_snapshot(self, snapshot):
+        plan = snapshot.get("plan") or {}
+        scope = snapshot.get("scope") or {}
+        self._recap_scope = {**scope, "account": self.engine.account_digest(),
+                             "plan_id": plan.get("id"), "scene": plan.get("scene") or scope.get("scene")}
+        return snapshot
+
     def _ledger(self):
         ledger = self.engine.ledger()
-        ledger["pending_yuan"] = self.store.forecast(ledger)
+        # 新增额度按整个账号计算，与直接查额度时一致；复盘才按计划、场景收窄。
+        ledger["pending_yuan"] = self.store.forecast(ledger, account=self.engine.account_digest())
         ledger["available_yuan"] = round(ledger["session_added_budget_cap_yuan"] - ledger["session_added_budget_yuan"], 2)
         if ledger["pending_yuan"] is not None:
             ledger["projected_yuan"] = round(ledger["available_yuan"] - ledger["pending_yuan"], 2)
@@ -605,19 +634,23 @@ class Advisor:
         """这一问之前读好的快照和账本（文字块）；读不成说为什么，绝不让这一问失败。"""
         self._recap_scope = {}
         try:
-            read = self.engine.video_snapshot if self._pairs else self.engine.snapshot
-            with trace.span("prefetch_read", name="live_videos" if self._pairs else "live_snapshot") as stats:
-                snapshot = read(fresh=bool(self._pairs and (has_image or material_clue(text))), **self._turn_target)
+            videos = bool(self._pairs or self._video_only)
+            read = self.engine.video_snapshot if videos else self.engine.snapshot
+            with trace.span("prefetch_read", name="live_videos" if videos else "live_snapshot") as stats:
+                fresh = (self._pairs and (has_image or material_clue(text))) or (videos and wants_fresh(self._request))
+                snapshot = read(fresh=bool(fresh), **self._turn_target)
                 stats["cached"] = bool(snapshot.get("from_cache"))
-                self._recap_scope = {**(snapshot.get("scope") or {}), "account": self.engine.account_digest()}
+                self._scope_snapshot(snapshot)
             if self._pairs or self._turn_target.get("scene"):
                 self._turn_target["plan_id"] = snapshot["plan"]["id"]
                 if self._pairs and snapshot["plan"].get("scene"):
                     self._turn_target["scene"] = snapshot["plan"]["scene"]
+            if self._tasks is not None and self._timed_out():
+                return ""
             with trace.span("prefetch_read", name="live_ledger"):
                 ledger = self._ledger()
-            self._materials = snapshot.get("videos", [])
-            if self._pairs:
+            self._materials = snapshot.get("videos") or []
+            if videos:
                 snapshot["summary_text"] = "仅预读了大计划和素材，其余数据需另查。"
             body = prefetch_body(snapshot, ledger, text, has_image)
         except Exception as e:                      # (预读只是省一次来回：读不成就让模型自己调工具)
@@ -747,6 +780,9 @@ class Advisor:
 
     def _selected_stack(self, video, stats):
         """原话或明确选择已定位唯一素材，直接按原顺序出待审批卡。"""
+        if self._timed_out():
+            stats.update(ok=False, outcome="超时收尾", cards=0)
+            return OUT_OF_TIME
         args = {"budget": [b for b, _ in self._pairs], "durations": [d for _, d in self._pairs], "video": video}
         with trace.span("tool", name="live_prepare_stack") as tool:
             self._issue = None
@@ -768,6 +804,8 @@ class Advisor:
         request = request.removesuffix("（已补充截图）")
         self._request = request
         self._kind = request_kind(request)
+        self._video_only = not images and request == text and video_only(request)
+        self._recap_scope = {}
         self._bids = None
         self._turn_target, body = command_target(request)
         if request and not self._turn_target and ("乘方" in request) != ("全域" in request):
@@ -803,12 +841,37 @@ class Advisor:
         if receipt:
             stats.update(cards=0)
             return receipt
+        if not images and request == text:
+            answer = local_reply(self.engine, self.store, request)
+            if answer:
+                return answer
         shrunk = compact.compact(self.history, self._turn_starts())
         if any(shrunk.values()):
             LOG.info("参谋历史压缩：图 %d 张、结果 %d 条、%d 字", shrunk["pictures"], shrunk["results"], shrunk["chars"])
         old_reads = self._shrink_old_prefetch()
         if old_reads:
             LOG.info("参谋历史压缩：较早的预读 %d 块", old_reads)
+        if not images and request == text and VIDEO_RANK.fullmatch(body):
+            stats.update(cards=0, images=0)
+            if self._timed_out():
+                stats.update(ok=False, outcome="超时收尾")
+                return OUT_OF_TIME
+            try:
+                with trace.span("prefetch_read", name="live_videos"):
+                    answer = read_command(self.engine, self._turn_target, body).text
+                stats.update(ok=True, outcome="素材排名")
+            except Exception as exc:
+                failure = trace.failure(exc)
+                stats.update(ok=False, outcome="查询失败", **failure)
+                answer = "查询未完成，" + failure["summary"]
+            if self._timed_out():
+                stats.update(ok=False, outcome="超时收尾")
+                return OUT_OF_TIME
+            self.history.extend([
+                {"role": "user", "content": [{"type": "text", "text": text}, {"type": "text", "text": now_line}]},
+                {"role": "assistant", "content": [{"type": "text", "text": answer}]},
+            ])
+            return answer
         saved_len = len(self.history)
         read_at = self.mono()
         self._pairs, self._clarify, hint = spoken(request)
@@ -822,16 +885,25 @@ class Advisor:
                 hint = "按原素材新增两条控本成交追投，分别出价 " + "、".join(f"{v:g}" for v in self._bids) + " 元。"
         self._single_video = bool(self._pairs and (images or re.search(r"这条|这个素材", body))) or "这条单独" in request
         stats.update(pairs=len(self._pairs), clarify=bool(self._clarify), images=len(images))
-        with trace.span("prefetch") as read:
-            prefetched = self._prefetch(text, bool(images))
-            read.update(chars=len(prefetched), ok=prefetched.startswith(PREFETCH_HEAD))
-        if self._pairs and "画面" in body and not material_clue(request):
+        if self._clarify and self._kind not in ("consult", "analysis", "limits"):
+            prefetched = "参数未明确，未查询千川，请先确认。"
+        else:
+            with trace.span("prefetch") as read:
+                prefetched = self._prefetch(text, bool(images))
+                read.update(chars=len(prefetched), ok=prefetched.startswith(PREFETCH_HEAD))
+        if self._timed_out():
+            stats.update(ok=False, outcome="超时收尾", cards=0)
+            return OUT_OF_TIME
+        clues = set(material_clue(request))
+        if self._pairs and (self._bids is not None or len(clues) > 1):
+            return "请分别确认具体素材和每条的出价、预算及时长，未出卡。"
+        if self._pairs and not self._clarify and "画面" in body and not clues:
             self._single_video = False
             return self._selected_stack("画面", stats)
-        if self._pairs and material_clue(request):
+        if self._pairs and not self._clarify and clues:
             if not prefetched.startswith(PREFETCH_HEAD):
                 return "当前计划素材查询未完成，请先重新查数，未出卡。"
-            suffix, value = material_clue(request)[0]
+            suffix, value = next(iter(clues))
             options = [v["material_id"] for v in self._materials if v.get("material_id")
                        and (v["material_id"].endswith(value) if suffix else v["material_id"] == value)]
             if len(options) == 1:
@@ -879,6 +951,17 @@ class Advisor:
             ids = {r["plan_id"] for r in rows}
             count = sum(action == "heat_stop" and pid in ids for action, pid in self._tasks.values())
             correction = f"已生成 {len(rows)} 张关停待审批卡，共 {count} 个任务，尚未执行。"
+        if self._bids and not self._clarify:
+            self._failures["bids"] = "尚未出卡的成交出价为 " + "、".join(f"{v:g} 元" for v in self._bids) + "。"
+        if self._failures:
+            failures = "\n".join(dict.fromkeys(self._failures.values()))
+            if rows:
+                # 换工具后成功的卡片和仍有失败的档位分别列明，不能沿用模型的“全部成功”。
+                ids = "、".join(r["plan_id"] for r in rows)
+                correction = (correction or f"已核对，本轮已生成 {len(rows)} 张待审批卡，尚未执行。")
+                correction += f"\n已有 {ids}，请勿重复出卡。另有预览未通过，按需核对缺失项。\n{failures}"
+            else:
+                correction = failures
         if correction:
             answer = correction
             # 只替换本轮最后的普通回复，保留配对的工具调用和结果。
@@ -886,12 +969,6 @@ class Advisor:
                 blocks = self.history[-1]["content"]
                 if all(b.get("type") == "text" for b in blocks):
                     self.history[-1]["content"] = [{"type": "text", "text": correction}]
-        if self._bids and not self._clarify:
-            self._failures["bids"] = "尚未出卡的成交出价为 " + "、".join(f"{v:g} 元" for v in self._bids) + "。"
-        if self._failures:
-            answer = "\n".join(dict.fromkeys(self._failures.values()))
-            if rows:
-                answer += "\n已有 " + "、".join(r["plan_id"] for r in rows) + "，只需重新申请缺失项。"
         parts = [part for part in (answer, cards_text(rows)) if part]
         if self._turn_verbal_ids:
             first_id = self._turn_verbal_ids[0]
@@ -908,29 +985,42 @@ class Advisor:
         return [i for i, m in enumerate(self.history) if m.get("role") == "user"
                 and not any(b.get("type") == "tool_result" for b in m.get("content") or [] if isinstance(b, dict))]
 
+    def _timed_out(self):
+        return self.mono() - self._asked_at >= self.settings.advisor_budget_sec
+
     def _converse(self, stats) -> str:
         tools = self.registry.tools()
-        if self._clarify:
+        if self._video_only:
+            if re.search("分析|效果|表现|ROI|如何|怎么样", self._request, re.I):
+                tools = [t for t in tools if t.kind == READ or t.name == "live_read_note"]
+            else:
+                tools = [t for t in tools if t.name == "live_videos"]
+        elif self._clarify:
             tools = [t for t in tools if t.kind != WRITE]
         elif self._kind in ("rebuild", "heat_stop") or self._pairs:
             proposal = {"rebuild": "live_prepare_rebuild", "heat_stop": "live_prepare_action"}.get(self._kind, "live_prepare_stack")
             tools = [t for t in tools if t.kind != WRITE or t.name == proposal]
+        allowed = {t.name for t in tools}
         started, spent = self.mono(), {"model": 0.0, "tools": 0.0}
         how = "答完"
         kept: List[str] = []                        # 调工具那一步顺手写下的分析（见模块说明）
         retried = False
-        budget = float(self.settings.advisor_budget_sec)
+        prompt_scope, prompt = None, ""
         try:
             for step in range(1, MAX_STEPS + 1):
-                if step > 1 and self.mono() - self._asked_at >= budget:
-                    how = "超时收尾"                # (第一步总要问；之后超了预算不再开新的一步)
+                if self._timed_out():
+                    how = "超时收尾"
                     return self._wrap_up(kept, OUT_OF_TIME)
+                # 同一轮、同一计划范围复用手册和复盘，切换范围后再读。
+                if prompt_scope != self._recap_scope:
+                    prompt = self.system_prompt()
+                    prompt_scope = self._recap_scope.copy()
                 while True:
                     asked = self.mono()
                     try:
                         with trace.span("model", step=step) as request, observe_progress(trace.progress):
                             try:
-                                reply = self.client.chat(self.system_prompt(), self.history, tools,
+                                reply = self.client.chat(prompt, self.history, tools,
                                                          **({"tool_choice": "none"} if step == MAX_STEPS else {}))
                             except ModelError as error:
                                 request.update(trace.model_stats(error))
@@ -942,7 +1032,7 @@ class Advisor:
                         LOG.info("参谋第 %d 步请求失败（%s）%.1fs timing=%s", step, e.kind, self.mono() - asked,
                                  json.dumps(getattr(e, "timing", {}) or {}, ensure_ascii=False))
                         if e.kind == "bad_answer" and "答复是空的" in str(e.text) and not retried \
-                                and self.mono() - self._asked_at < budget:
+                                and not self._timed_out():
                             retried = True          # (想完了一个字都没答：服务端偶发，重问一次)
                             continue
                         how = f"模型出错 {e.kind}"
@@ -964,6 +1054,15 @@ class Advisor:
                 results = []
                 ran = self.mono()
                 for call in reply.tool_calls:
+                    if self._video_only and call["name"] not in allowed:
+                        results.append({"type": "tool_result", "id": call["id"], "text": "本轮仅允许使用已列出的只读工具。",
+                                        "error": True, "images": []})
+                        continue
+                    if self._timed_out():
+                        # 保留与 tool_use 一一对应的结果，下一轮不能留下未配对的调用。
+                        results.append({"type": "tool_result", "id": call["id"], "text": "已超时，未调用。",
+                                        "error": True, "images": []})
+                        continue
                     name = call["name"] if call["name"] in TOOL_NAMES else "unknown"
                     with trace.span("tool", step=step, name=name) as tool:
                         self._issue = None

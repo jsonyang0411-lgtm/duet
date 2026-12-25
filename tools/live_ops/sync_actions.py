@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from src.live_ops import recap_journal as journal
-from src.live_ops.recap_archive import _save
+from src.live_ops.recap_archive import _publish
 
 REMOTE = r'cd /d C:\webot && .venv\Scripts\python.exe -B -X utf8 -m tools.live_ops.sync_actions --receive'
 INVALID = (ValueError, TypeError, AttributeError, KeyError, OverflowError, OSError)
@@ -22,13 +22,14 @@ def receive(data):
     for raw in data.splitlines():
         row = json.loads(raw)
         path = journal.journal_dir() / journal.check_event(row)
-        if path.is_file():
+        record = dict(row, received=time.time_ns() // 1000000)
+        try:
+            _publish(path, json.dumps(record, ensure_ascii=False).encode(), exclusive=True)
+        except FileExistsError:
             original = json.loads(path.read_text(encoding="utf-8"))
             original.pop("received", None)
             if original != row:
                 raise ValueError("相同编号的记录内容不同")
-        else:
-            _save(path, dict(row, received=time.time_ns() // 1000000))
     return hashlib.sha256(data).hexdigest()
 
 

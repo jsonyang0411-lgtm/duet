@@ -291,11 +291,16 @@ def interval(a, b):
         reasons.append("缺消耗或时长")
     elif delta["cost"] < 0:
         reasons.append("消耗回退")
+    for k, label in (("orders", "支付单量"), ("gmv", "成交额")):
+        if delta[k] is not None and delta[k] < 0:
+            reasons.append(label + "回退")
     if reasons:
         return {"from": a["at"], "to": b["at"], "break": "、".join(reasons)}
-    return dict(delta, seconds=seconds, pay_roi=ratio(delta["gmv"], delta["cost"]),
+    # 退款会让净值回落，保留实测变化和独立的支付指标，不拿回落值算净单成本。
+    net_fell = any(delta[k] is not None and delta[k] < 0 for k in ("net", "net_orders"))
+    return dict(delta, seconds=seconds, pay_roi=ratio(delta["gmv"], delta["cost"]), net_fell=net_fell,
                 cost_per_min=ratio(delta["cost"], seconds / 60), orders_per_min=ratio(delta["orders"], seconds / 60),
-                net_cpa=ratio(delta["cost"], delta["net_orders"]), cpa=ratio(delta["cost"], delta["orders"]),
+                net_cpa=None if net_fell else ratio(delta["cost"], delta["net_orders"]), cpa=ratio(delta["cost"], delta["orders"]),
                 view_cost=ratio(delta["cost"], delta["views"]), **{"from": a["at"], "to": b["at"]})
 
 
@@ -363,7 +368,7 @@ def analyze(samples, *, cutoff=None, verified=None):
             row["creation"] = verified[row["id"]].get("q")
     changes = {}
     for tid, series in history.items():
-        stop = next((b for a, b in zip(series, series[1:]) if not a["ended"] and b["ended"]), None)
+        stop = next((b for a, b in zip(series, series[1:]) if a["ended"] is False and b["ended"] is True), None)
         breaks = [d for a, b in zip(series, series[1:]) if "break" in (d := interval(a, b))]
         if stop or breaks:
             changes[tid] = {"before_end": series[series.index(stop) - 1] if stop else None,

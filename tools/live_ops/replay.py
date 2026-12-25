@@ -35,7 +35,7 @@ def replay_session(root, key, cutoff=None, review=False, manual=()):
                 if row.get("plan_id") in original:
                     rows.append(row)
     cards = {q: {"group_id": a["group"]} for q, a in original.items()}
-    actions = fold_actions(rows, session, limit, {}, cards)
+    actions = fold_actions(rows, session, limit, {}, cards, frames=frames)
     for a in actions:
         old = original[a["q"]]
         for k in ("params", "stop", "old_ids", "replaces"):

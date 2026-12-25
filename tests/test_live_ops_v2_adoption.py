@@ -147,7 +147,7 @@ def test_single_rebuild_and_stack_status_sync(rig):
     rig.advisor._prepare_one("plan_roi", {"to": 19.4})
     approve(rig, "确认 Q3")
     assert rig.store.get_advice("A3")["status"] == "failed"
-    rig.fake.execute_answer = (0, {"overall": "VERIFIED", "executed": True, "platformWrites": 1})
+    rig.fake.execute_answer = (0, rig.fake.default_success)
 
     rig.advisor._prepare_one("plan_roi", {"to": 19.3})
     advance(rig, 301)
@@ -161,10 +161,11 @@ def test_single_rebuild_and_stack_status_sync(rig):
 
     rig.advisor.registry.call(rig.advisor.ctx, "live_prepare_rebuild", {"ref": "#1"})           # Q7 stop, Q8 start
     approve(rig, "确认 Q7")
-    rig.fake.execute_answer = (2, {"overall": "REFUSED", "executed": False, "platformWrites": 0})
+    rig.fake.execute_answer = (2, {"overall": "REFUSED", "executed": False, "platformWrites": 0,
+                                   "plan": {"id": PLAN, "scene": "uni"}})
     approve(rig, "确认 Q8")
     assert rig.store.get_advice("A6")["status"] == "failed"
-    rig.fake.execute_answer = (0, {"overall": "VERIFIED", "executed": True, "platformWrites": 1})
+    rig.fake.execute_answer = (0, rig.fake.default_success)
 
     # 叠投：部分采纳 1/3（剩余过期）-> adopted + note；全拒 -> rejected；全成 -> adopted
     rig.advisor.registry.call(rig.advisor.ctx, "live_prepare_stack", {"budget": 100, "durations": [1, 1.5, 2], "video": "短檐"})   # Q9-Q11

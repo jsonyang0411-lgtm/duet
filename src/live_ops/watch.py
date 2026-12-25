@@ -1,7 +1,7 @@
 """LiveOps v2 独立直播守护门：复用同事的 ``Relay`` / ``Outbox`` / ``Ages`` / ``TryLock``，零侵入收发。
 
 - 只监听 ``live_chat_ref``（跳过 ``me`` / ``agent`` / 系统行），过老或延迟消息经 ``Ages`` 拦截不执行。
-- 主线程秒级处理快轨口令与显式批量审批（零 LLM）；AI 参谋在独立单工作线程串行运行，互不阻塞。
+- 主线程按顺序处理出卡和审批。独立查数、AI 参谋各有自己的工作线程。
 - 图片经 ``Relay.image`` 落盘到 ``<workspace>/inbox/<日期>/``，支持「先甩图 + 10 分钟内文字」暂存带走。
 """
 
@@ -30,10 +30,12 @@ from src.agent.wechat import Relay, RelayError
 
 from . import trace
 from .advisor import Advisor
-from .context import fragment, THUMBNAIL_NOTE
-from .commands import command_target, execute_approval, handle_fast_command, parse_approval, preview_error, review_receipt, valid_cards
+from .context import fragment, local_reply, THUMBNAIL_NOTE
+from .commands import (READ_COMMANDS, command_target, execute_approval, handle_fast_command,
+                       parse_approval, preview_error, read_command, review_receipt, standalone_read, valid_cards)
 from .health_watch import HealthWatch
 from .sentinel import Sentinel
+from .store import SEEN_KEPT
 from .settings import LiveSettings, load_qc_engine, resolve_chat_ref
 
 READABLE_KINDS = ("", "text", "link", "record")   # 中继 chat 行里有真实文字的类型（转发的聊天记录带每条原话）；表情 / 视频 / 文件等只有占位符
@@ -71,20 +73,52 @@ class Question:
     count: int = 1
 
 
+class _OutboxRelay:
+    """Outbox.flush 持队列锁调用中继。仅在网络等待期间让出锁，回写回执前重新持锁。"""
+
+    def __init__(self, relay, lock):
+        self._relay, self._lock = relay, lock
+
+    def _call(self, fn, *args, **kwargs):
+        self._lock.release()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            self._lock.acquire()
+
+    def upload(self, *args):
+        return self._call(self._relay.upload, *args)
+
+    def deliver(self, *args, **kwargs):
+        return self._call(self._relay.deliver, *args, **kwargs)
+
+    def sent(self, *args):
+        return self._call(self._relay.sent, *args)
+
+
 class LiveOutbox(Outbox):
     LOST_CARD = "待批卡 Q{n} 刚才没发出去：发「状态」能看到待批单"
 
-    def __init__(self, *args, workspace, **kwargs):
+    def __init__(self, relay, mono, wait, log, persist, *, workspace, lock):
         self.workspace = workspace
-        super().__init__(*args, **kwargs)
+        self._persist = persist
+        self._adding = None
+        super().__init__(_OutboxRelay(relay, lock), mono, wait, log, self._save, lock=lock)
+
+    def _save(self):
+        if self._adding and self.items and self.items[-1] is not self._adding[0]:
+            self.items[-1].update(trace_id=self._adding[1], ack=self._adding[2])
+        self._persist()
 
     def add(self, text, files=(), card=0):
         with self._lock:
-            super().add(text, files, card)
-            if self.items and trace.current_id():
-                self.items[-1]["trace_id"] = trace.current_id()
-                self.items[-1]["ack"] = text in (ACK_TEXT, ACK_BUSY) or text.startswith("收到微信确认")
-                self.persist()
+            if trace.current_id():
+                self._adding = (self.items[-1] if self.items else None, trace.current_id(),
+                                text in (ACK_TEXT, ACK_BUSY) or text.startswith("收到微信确认"))
+            try:
+                super().add(text, files, card)
+            finally:
+                self._adding = None
 
     def dump(self):
         items, lost = super().dump()
@@ -132,30 +166,20 @@ def split_text(text: str, limit: int = MAX_TEXT) -> List[str]:
 
 
 class ThreadSafeOutbox:
-    """给 ``Outbox`` 套一把可重入锁，并维护单调递增 ``_version`` 供无嵌套锁的快照落盘。
-
-    ``lock`` 必须与 ``Outbox`` 自己的锁是同一把；群发件箱和管理员发件箱也共用这一把，
-    否则 ``persist`` 回调 ``_save`` 去取另一个发件箱的快照时会交叉取锁死锁。"""
+    """两边的队列快照一起落盘。每个收件人同一时刻只允许一个投递者。"""
 
     def __init__(self, outbox: Outbox, lock: Any) -> None:
         self._box = outbox
+        self._sending = threading.Lock()
         self._lock = lock
-        self._version = 0
 
     def load(self, items: List[dict], lost: List[int]) -> None:
         with self._lock:
             self._box.load(items, lost)
-            self._version += 1
 
     def dump(self) -> tuple:
         with self._lock:
             return self._box.dump()
-
-    def dump_versioned(self) -> Tuple[int, List[dict], List[int]]:
-        """持锁取出 ``(版本号, items, lost)`` 后立即放锁，绝不持 ``outbox._lock`` 再取 ``_state_lock``。"""
-        with self._lock:
-            items, lost = self._box.dump()
-            return self._version, items, lost
 
     def add(self, text: str, files: Any = ()) -> None:
         parts = split_text(text)
@@ -167,23 +191,25 @@ class ThreadSafeOutbox:
         with self._lock:
             for i, part in enumerate(parts or [""]):
                 self._box.add(part, files[:9] if i == len(parts) - 1 or not parts else [], card=card)
-                self._version += 1
             for i in range(9, len(files), 9):
                 self._box.add("", files[i:i + 9])
-                self._version += 1
 
     def flush(self, ref: str) -> None:
-        with self._lock:
+        if not self._sending.acquire(blocking=False):
+            return
+        try:
+            # 底层 flush 只加一次队列锁，上传、投递和查询回执期间允许审批线程落盘。
             self._box.flush(ref)
-            self._version += 1
+        finally:
+            self._sending.release()
 
     def ready(self, now: float, ref: str) -> bool:
         with self._lock:
-            return self._box.ready(now, ref)
+            return not self._sending.locked() and self._box.ready(now, ref)
 
     def next_at(self) -> Optional[float]:
         with self._lock:
-            return self._box.next_at()
+            return None if self._sending.locked() else self._box.next_at()
 
 
 class LiveWatch:
@@ -210,11 +236,12 @@ class LiveWatch:
         self.live_chat_ref = ""
         self.stopping = False
         self.backoff = 0.0
-        self._reread = False                     # 上一轮读群失败：下一轮不等新事件也要再读
         self._state_lock = threading.RLock()
-        self._outbox_saved_ver = -1
-        self._admin_saved_ver = -1
+        self._read_cursor: Optional[int] = None  # 补读期间仅内存推进，避免反复收到同一事件而空转
+        self._restoring_read = self.state.get("reread", False)
         self._tasks: "queue.Queue[Question]" = queue.Queue(maxsize=8)
+        self._reads = queue.Queue(maxsize=8)
+        self._read_thread: Optional[threading.Thread] = None
         self.last_poll = round(time.time() * 1000)
         self._burst: Optional[Question] = None
         self._last_owner = ""
@@ -231,27 +258,25 @@ class LiveWatch:
 
     # ---- 状态与启动 ----
     def _save(self) -> None:
-        """先在锁外分别取 Outbox 快照，再持 ``_state_lock`` 合并落盘；版本号防旧快照覆盖新队列，彻底消除 AB-BA 死锁。"""
-        out_ver, out_items, out_lost = self.outbox.dump_versioned()
-        adm_ver, adm_items, _ = self.admin_outbox.dump_versioned()
-        with self._state_lock:
-            if out_ver >= self._outbox_saved_ver:
-                self._outbox_saved_ver = out_ver
-                self.state["outbox"], self.state["lost"] = out_items, out_lost
-            if adm_ver >= self._admin_saved_ver:
-                self._admin_saved_ver = adm_ver
-                self.state["admin_outbox"] = adm_items
+        """固定顺序为共用发件箱锁、状态锁。回执与在途标记同一次落盘，不能错配新旧快照。"""
+        with self.outbox._lock, self._state_lock:
+            self.state["outbox"], self.state["lost"] = self.outbox.dump()
+            self.state["admin_outbox"], _ = self.admin_outbox.dump()
             self.store.save_state(self.state)
 
     def start(self) -> None:
         self.live_chat_ref = resolve_chat_ref(self.settings, self.relay)
         self.health.live_chat_ref = self.live_chat_ref
         if self.state["cursor"] is None:
-            self.state["cursor"] = int(self.relay.events(0, 0, 1).get("last") or 0)
+            cursor = int(self.relay.events(0, 0, 1).get("last") or 0)
             seen = {str(ln.get("id")) for ln in (self.relay.chat(self.live_chat_ref, LIVE_LINES).get("lines") or [])}
-            self.state["seen"] = sorted(seen)[-300:]
-            self._save()
+            with self._state_lock:
+                self.state["cursor"] = cursor
+                self.state["seen"] = sorted(seen)[-SEEN_KEPT:]
+                self._restoring_read = False
+                self.state.pop("reread", None)
         self._report_interrupted()
+        self._save()
         if self._start_background and not self._bg_threads:
             self._bg_threads.append(threading.Thread(target=self.sentinel.run, name="live-ops-sentinel", daemon=True))
             if self.settings.health_check_minutes > 0:
@@ -261,58 +286,79 @@ class LiveWatch:
 
     def _report_interrupted(self) -> None:
         """重启只做对账和回执恢复。即使写入前中断，也不能自动重放审批。"""
-        active = self.state.pop("inflight", {})
+        with self._state_lock:
+            active = self.state.get("inflight", {})
         current = self.engine.ledger_latest()
         ids = set(active.get("ids", []))
+        damaged = self.store.state_damaged
         for pid, entry in current.items():
             row = self.store.get(pid)
-            if not row:
-                continue
-            if row["status"] == "pending" or (row["status"] == "uncertain" and (
-                    entry["state"] == "verified_success" or
-                    entry["action"] == "heat_start" and "before_ids" in entry)):
+            if row and (row["status"] == "pending" or (row["status"] == "uncertain" and (
+                    entry["state"] == "verified_success" or entry["action"] != "heat_start" or
+                    "before_ids" in entry))):
                 ids.add(pid)
-        if not ids:
+        if not ids and not damaged:
             return
         with trace.bind(self.settings.workspace, active.get("trace_id", "")):
-            lines = []
+            lines = ["⚠️ 直播助手状态文件损坏，已备份原件。请核对最近的消息和投放结果，勿重复提交。"] if damaged else []
             for pid in sorted(ids, key=lambda p: int(p[1:])):
                 entry = current.get(pid)
                 trace.event("recover", plan_id=pid)
-                if not entry:
+                row = self.store.get(pid)
+                if not row:
+                    lines.append(f"⚠️ {pid} 审批记录缺失，未自动重试，请先核对千川实际结果")
+                elif not entry:
                     lines.append(f"{pid} 上次确认处理已中断，未见写入记录。请核对有效卡后重新确认")
                 elif entry["action"] == "heat_start" and entry["state"] != "verified_success":
-                    previous = self.store.get(pid)["status"]
+                    previous = row["status"]
                     message = review_receipt(self.engine, self.store, pid)
-                    if (previous != "uncertain" or self.store.get(pid)["status"] != previous
+                    if (previous != "uncertain" or (self.store.get(pid) or {}).get("status") != previous
                             or pid in active.get("ids", [])):
                         lines.append(message)
                 else:
                     status = {"verified_success": "executed", "failed": "failed"}.get(entry["state"], "uncertain")
                     self.store.mark(pid, status, entry)
                     lines.append(entry.get("receipt") or f"{pid} 执行中断，结果不确定，请核对千川")
-            if lines:
-                self.tell("\n".join(lines))
+            with self.outbox._lock:
+                with self._state_lock:
+                    self.state.pop("inflight", None)
+                if lines:
+                    self.tell("\n".join(lines))
 
     # ---- 一轮轮询（主线程） ----
     def step(self, wait: float = 0.5) -> None:
         self._flush()
-        body = self.relay.events(self.state["cursor"], wait, EVENTS_LIMIT)
+        with self._state_lock:
+            cursor = self.state["cursor"] if self._read_cursor is None else self._read_cursor
+            reread = self.state.get("reread", False)
+        body = self.relay.events(cursor, wait, EVENTS_LIMIT)
         events = [e for e in body.get("events") or [] if isinstance(e, dict)]
         self.ages.note(body, events, self.live_chat_ref)
         if body.get("reset") or body.get("dropped"):
-            self.state["cursor"] = int(body.get("last") or 0)
+            cursor = int(body.get("last") or 0)
         for e in events:
             if isinstance(e.get("id"), int) and not isinstance(e["id"], bool):
-                self.state["cursor"] = max(int(self.state["cursor"] or 0), e["id"])
+                cursor = max(int(cursor or 0), e["id"])
         if not (body.get("reset") or body.get("dropped")) and isinstance(body.get("last"), int) and not isinstance(body["last"], bool):
-            self.state["cursor"] = max(int(self.state["cursor"] or 0), body["last"])
+            cursor = max(int(cursor or 0), body["last"])
         touched = body.get("dropped") is True or any(
             e.get("ref") == self.live_chat_ref and e.get("who") == "other" for e in events)
-        if (touched or self._reread) and self.live_chat_ref:
-            self._reread = True                      # 游标已推进：读群抛错时留给下一轮补读
-            self._read_live_lines()
-            self._reread = False
+        if (touched or reread) and self.live_chat_ref:
+            # 补读完成前保留旧游标，重启后从原事件重新核实时效，不能借下一条新消息执行旧审批。
+            with self._state_lock:
+                self._read_cursor = cursor
+                self.state["reread"] = True
+            if not reread:
+                self._save()
+            if self._read_live_lines() or (body.get("dropped") and not events):
+                with self._state_lock:
+                    self.state["cursor"] = cursor
+                    self._read_cursor = None
+                    self._restoring_read = False
+                    self.state.pop("reread", None)
+        else:
+            with self._state_lock:
+                self.state["cursor"] = cursor
         if self._burst and self.mono() >= self._burst.due:
             self._finish_burst()
         sending = self.mono()
@@ -339,13 +385,14 @@ class LiveWatch:
                 return ""
         return self._admin_ref_cache
 
-    def _health_send(self, target: str, text: str) -> None:
+    def _health_send(self, target: str, text: str) -> Optional[bool]:
         if target == "admin":
             if self._admin_ref():
                 self.admin_outbox.add(text)
                 self._flush()
             else:
                 self.log("健康检查要发管理员私聊，但机器人未给出 admin_ref")
+                return False
         else:
             self.tell(text)
 
@@ -357,37 +404,53 @@ class LiveWatch:
         wait = max(0.0, min(5.0, nxt - now)) if nxt is not None else 5.0
         return min(wait, max(0.0, self._burst.due - now)) if self._burst else wait
 
-    def _read_live_lines(self) -> None:
+    def _remember(self, *ids: str) -> None:
+        with self._state_lock:
+            seen = self.state["seen"]
+            seen.extend(mid for mid in ids if mid not in seen)
+            del seen[:-SEEN_KEPT]
+
+    def _read_live_lines(self) -> bool:
         lines = [ln for ln in (self.relay.chat(self.live_chat_ref, LIVE_LINES).get("lines") or [])
                  if isinstance(ln, dict)]
-        seen = self.state["seen"]
+        if not lines:
+            return False
+        with self._state_lock:
+            seen = set(self.state["seen"])
         fresh = [ln for ln in lines if str(ln.get("id")) not in seen
                  and ln.get("who") not in ("me", "", None, "agent") and ln.get("kind") != "system"]
         verdict = self.ages.verdict() if fresh else FRESH
         self.ages.clear()
         if verdict in (OLD, LATE):
-            for ln in fresh:
-                seen.append(str(ln["id"]))
+            self._remember(*(str(ln["id"]) for ln in fresh))
             self._save()
             if fresh:
                 with trace.bind(self.settings.workspace):
                     trace.event("blocked", reason=verdict, count=len(fresh), ok=False)
                     self.tell("刚收到的消息过老或是微信延迟同步，未执行任何口令/审批；请重新发一次。")
-            return
+            return True
         # 先固定整批确认看得到的单号与摘要，不能确认同批口令或并发参谋稍后才产生的卡。
         known = None
         if any(parse_approval(str(ln.get("text") or "")) is not None for ln in fresh):
             known = {r["plan_id"]: r["digest"] for r in self.store.pending()}
         for ln in fresh:
-            seen.append(str(ln["id"]))
-            del seen[:-300]
-            # 有效确认与回执一同持久化，避免只记已见却丢了审批。其他消息仍先落盘。
+            # 有效确认在 _say_running 中与审批编号一起写入，其他消息仍先落盘。
             approval = parse_approval(str(ln.get("text") or ""))
-            if not approval or approval.get("verb") not in COMMIT_VERBS or "error" in approval:
+            commit = approval and approval.get("verb") in COMMIT_VERBS and "error" not in approval
+            if not commit:
+                self._remember(str(ln["id"]))
                 self._save()
             key = hashlib.sha256(str(ln["id"]).encode()).hexdigest()[:16]
             with trace.bind(self.settings.workspace), trace.span("message", message_id=key):
-                self._dispatch(ln, verdict, known)
+                if commit and self._restoring_read:
+                    # 进程重启前同批可见的卡片集合已丢失，不能用重启后的新卡替代。
+                    trace.event("blocked", reason="interrupted_approval", ok=False)
+                    self.tell("重启补读到确认消息，未自动执行。请先核对千川与审批卡状态，再按需重新确认。")
+                else:
+                    self._dispatch(ln, verdict, known)
+            if commit:  # 也覆盖被拒、无有效卡、未通过时效校验的确认
+                self._remember(str(ln["id"]))
+        return True
 
     def _dispatch(self, ln, verdict, known):
         if verdict == NO_CLOCK and self._is_command_or_approval(str(ln.get("text") or "")):
@@ -483,14 +546,21 @@ class LiveWatch:
             else:
                 parsed["known"] = known if known is not None else {
                     r["plan_id"]: r["digest"] for r in self.store.pending()}
-                with trace.span("approval", count=len(parsed["plan_ids"])):
+                parsed["message_id"] = str(line["id"])
+                with trace.span("approval", count=len(parsed["plan_ids"]),
+                                actual_sender=owner if line.get("sender") else ""):
                     self._say_running(parsed)
                     reply = execute_approval(self.engine, self.store, parsed, self._approver_id())
                     with self.outbox._lock:
-                        self.state.pop("inflight", None)
+                        with self._state_lock:
+                            self.state.pop("inflight", None)
                         self.tell(reply)
             return
-        if command_target(text)[1].startswith("重新审批") and not self._is_approver(line):
+        target, body = command_target(text)
+        if body in READ_COMMANDS:
+            self._queue_read(target, body)
+            return
+        if body.startswith("重新审批") and not self._is_approver(line):
             trace.event("blocked", reason="approver", ok=False)
             self.tell("只有审批人能申请重新审批。")
             return
@@ -499,7 +569,7 @@ class LiveWatch:
                 fast = handle_fast_command(self.engine, self.store, text)
                 route.update(fast=fast is not None, cards=len(fast.plans) if fast else 0)
         except Exception as e:
-            if command_target(text)[1].startswith(("复核", "重新审批")):
+            if body.startswith(("复核", "重新审批")):
                 self.tell(trace.failure(e)["summary"]+"。本次未发起投放。")
             else:
                 self.tell("口令没执行成，" + preview_error(e))
@@ -537,7 +607,9 @@ class LiveWatch:
             return
         all_ids = "、".join(parsed["plan_ids"])
         with self.outbox._lock:
-            self.state["inflight"] = {"ids": ids, "trace_id": trace.current_id()}
+            with self._state_lock:
+                self._remember(parsed["message_id"])
+                self.state["inflight"] = {"ids": ids, "trace_id": trace.current_id() or secrets.token_hex(8)}
             self.tell(f"收到微信确认 {all_ids}，正在执行前核验 {'、'.join(ids)}。")
         threading.Thread(target=self._send_confirmation, name="live-ops-ack", daemon=True).start()
 
@@ -577,6 +649,15 @@ class LiveWatch:
                 self._queue_question(job)
 
     def _queue_question(self, job):
+        if not job.images:
+            answer = local_reply(self.engine, self.store, job.text)
+            if answer:
+                self.tell(answer)
+                return False
+            target, body = command_target(job.text)
+            if job.count == 1 and "\n" not in job.text and standalone_read(body):
+                self._queue_read(target, body)
+                return False
         job.queued = self.mono()
         try:
             self._tasks.put_nowait(job)
@@ -639,10 +720,11 @@ class LiveWatch:
 
     def _hold_image(self, path: Path, thumbnail: bool, line_id: str = "", owner: str = "") -> None:
         now = self.clock()
-        held = [x for x in self.state["held_images"] if now - x["at"] <= 600]
-        held.append({"path": str(path), "at": now, "thumbnail": thumbnail, "line_id": str(line_id or ""),
-                     "owner": owner, "trace_id": trace.current_id()})
-        self.state["held_images"] = held[-6:]
+        with self._state_lock:
+            held = [x for x in self.state["held_images"] if now - x["at"] <= 600]
+            held.append({"path": str(path), "at": now, "thumbnail": thumbnail, "line_id": str(line_id or ""),
+                         "owner": owner, "trace_id": trace.current_id()})
+            self.state["held_images"] = held[-6:]
         self._save()
 
     def _take_held_images(self, owner="") -> Tuple[List[str], bool]:
@@ -651,7 +733,9 @@ class LiveWatch:
         paths: List[str] = []
         thumb = False
         keep = []
-        for item in self.state["held_images"]:
+        with self._state_lock:
+            held = list(self.state["held_images"])
+        for item in held:
             if now - item["at"] > 600 or not Path(item["path"]).is_file():
                 continue
             if item.get("owner") and item["owner"] != owner:
@@ -670,9 +754,47 @@ class LiveWatch:
                     pass
             paths.append(path)
             thumb = thumb or still
-        self.state["held_images"] = keep
+        with self._state_lock:
+            self.state["held_images"] = keep
         self._save()
         return paths, thumb
+
+    def _queue_read(self, target, body):
+        try:
+            self._reads.put_nowait((target, body, trace.current_id(), self.mono()))
+        except queue.Full:
+            trace.event("blocked", reason="queue_full", ok=False)
+            self.tell("查数请求较多，请稍后重试。")
+            return
+        if self._read_thread is None:
+            self._read_thread = threading.Thread(target=self._read_loop, name="live-ops-read", daemon=True)
+            self._read_thread.start()
+
+    def _read_loop(self):
+        """与审批、参谋隔离，不持有发件箱锁等待千川，不接收原始群消息。"""
+        while not self.stopping:
+            try:
+                target, body, tid, queued = self._reads.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if self.stopping:
+                break
+            with trace.bind(self.settings.workspace, tid):
+                trace.event("queue", ms=round((self.mono() - queued) * 1000))
+                try:
+                    with trace.span("route", fast=True, cards=0):
+                        result = read_command(self.engine, target, body)
+                        reply, files = result.text, [result.png_path] if result.png_path else ()
+                except Exception as exc:
+                    reply, files = "查询未完成，" + trace.failure(exc)["summary"], ()
+                if self.stopping:
+                    break
+                try:
+                    self.tell(reply, files=files)
+                    self._flush()
+                except Exception as exc:
+                    trace.event("failed", error=type(exc).__name__, ok=False)
+                    self.log(f"查数回复没发成（{type(exc).__name__}）")
 
     # ---- 慢轨参谋线程 ----
     def _advisor_loop(self) -> None:
@@ -733,6 +855,8 @@ class LiveWatch:
         self.health.stopping = True
         if self._advisor_thread is not None:
             self._advisor_thread.join(timeout=2.0)
+        if self._read_thread is not None:
+            self._read_thread.join(timeout=2.0)
         for thread in self._bg_threads:
             thread.join(timeout=2.0)
         self._save()
@@ -766,7 +890,7 @@ def _quote_note(line: dict) -> str:
 def handle_fast_command_is_known(text: str) -> bool:
     """不调用引擎、只看口令形状，供 ``NO_CLOCK`` 时拦截快轨口令（与快轨同样的空格容错）。"""
     _, body = command_target(text)
-    if body in ("", "帮助", "help", "？", "体检", "查数", "查数 实时", "状态", "采用率"):
+    if body in READ_COMMANDS or standalone_read(body) or body in ("", "帮助", "help", "?", "状态", "采用率"):
         return True
     head = body.split(" ", 1)[0]
     return head in ("放量", "铺底", "结束", "改时长", "改出价", "叠投", "重建", "控本", "起量", "一键起量",

@@ -5,7 +5,7 @@ import json
 import re
 import unicodedata
 
-from .commands import RequestError, command_target, parse_stack_pairs, request_kind
+from .commands import RequestError, budget_inquiry, command_target, parse_stack_pairs, request_kind
 
 THUMBNAIL_NOTE = "（只拿到缩略图：看不清的地方不要猜，告诉运营）"
 
@@ -28,8 +28,51 @@ _MATERIAL = re.compile(r"(?:素材|视频)(?:\s*(?:ID|编号))?\s*(尾号)?\s*([
 _CORRECTION = re.compile(r"第\s*([1-6一二两三四五六])\s*(?:条|档)\s*(?:改为|改成|改到|更正为|改)\s*"
                          r"(\d+(?:\.\d+)?)元?\s*[-—–]\s*(\d+(?:\.\d+)?)(?:小时|[hH])?")
 
+_CHANGE_MATERIAL = re.compile(r"[\s,，]*(?:改成|改为|换成|换为|更正为|更正成)\s*(?=(?:素材|视频))")
+
+
 def material_clue(text):
-    return [(bool(m[1]), m[2]) for m in _MATERIAL.finditer(text)]
+    # 改动只替换紧邻的上一条。另一条并列素材以及其他独立改动仍须核对。
+    clues = []
+    end = 0
+    for match in _MATERIAL.finditer(text):
+        if clues and (change := _CHANGE_MATERIAL.match(text, end)) and change.end() == match.start():
+            clues.pop()
+        clues.append((bool(match[1]), match[2]))
+        end = match.end()
+    return clues
+
+
+def local_reply(engine, store, text):
+    """仅在独立文字问题上使用，保留图文、引用、跨句修正所需的参谋上下文。"""
+    if "\n" in text or "（引用" in text:
+        return ""
+    _, body = command_target(text)
+    if re.fullmatch(r"(?:(?:(?:然后)?再给|给多|多给|再补|补)?\s*[0-9一二两三四五六]+\s*条放量"
+                    r"|(?:(?:然后)?再给|给多|多给|再补)\s*[0-9一二两三四五六]+\s*条)[。!]*", body):
+        return "请补充每条的预算和时长，或指定要沿用的原任务。"
+    if re.search("小预算|短时长", body) and request_kind(text) in ("general", "heat_start"):
+        _, clarify, _ = spoken(text)
+        if clarify:
+            return clarify
+    return budget_inquiry(engine, store, body)
+
+
+def wants_fresh(text):
+    """只认本轮提出的实时要求，排除明确否定的时间词。"""
+    body = re.sub(r"(?:不(?:必|想|用|要|需要|看|查)?|无需|别)(?:再|看|查|读|用|取|刷新|的)*(?:实时|最新)", "", text.replace(" ", ""))
+    return bool(re.search("最新|实时", body))
+
+
+def video_only(text):
+    """仅缩小当场素材问题的预读范围，涉及效果分析时仍允许补查其他表。"""
+    _, body = command_target(text)
+    metric = r"(?:表现|列表|数据|明细|效果|消耗|点击率|净?ROI|成交单数|成交|排名|排行|榜单)"
+    return bool(re.fullmatch(
+        r"(?:请问|请|帮我|给我)?(?:只|仅)?(?:看一下|查一下|看看|看下|查下|查看|看|查|列出|分析一下|分析下|分析)?"
+        r"(?:当前|现在|本场|这场|最新|实时)?(?:的)?(?:视频素材|素材视频|视频|素材)(?:的)?"
+        rf"(?:{metric}(?:[及和、/，,]?{metric})?)?"
+        r"(?:是多少|有多少|如何|多少|怎么样)?[。!?]*", body.replace(" ", ""), re.I))
 
 
 def corrected(text):
@@ -53,12 +96,35 @@ def corrected(text):
 def rebuild_changes(text, proposed):
     """只采纳这句话明确给出的统一改动。原任务的名称里也有数字，不能拿来填改动。"""
     _, body = command_target(text)
+    # “预算100元改为200元”中的前值只说明原任务；未完整表达新值时不沿用旧值。
+    number = r"\d+(?:\.\d+)?"
+    edit = r"(?:改成|改为|改到|调到|调整到|降到|提高到|更正为|换成|改)"
+    unit = r"(?:小时|h|元|分钟|分|秒|天|万元|万|[%％])"
+    replacement = (rf"(?:(预算|出价|ROI|时长)\s*(?:从|原来是|原来|是|为)?\s*|(?<![\d.]))"
+                   rf"{number}\s*({unit})?\s*[,，]?\s*{edit}\s*(?:\1\s*)?({number})?(?:\s*({unit}))?")
+
+    def normalize_change(match):
+        field, before, value, after = match.groups()
+        if not field and not before:
+            return match[0]
+        expected = {"时长": "小时", "预算": "元", "出价": "元", "ROI": ""}.get((field or "").upper())
+        for raw in (before, after):
+            if raw:
+                actual = "小时" if raw.lower() == "h" else raw
+                if actual not in ("元", "小时") or (expected is not None and expected != actual):
+                    raise RequestError("重建前后单位不一致，请明确新预算、出价或时长")
+                expected = actual
+        if not value:
+            raise RequestError("请明确重建后的新数值")
+        return f"{field or ''}{value}{expected or ''}"
+
+    body = re.sub(replacement, normalize_change, body, flags=re.I)
     changes = {}
     for key, label, pattern in (
         ("duration", "时长", r"(?<![\d.-])(\d+(?:\.\d+)?)\s*(?:小时|[hH]\b)"),
-        ("budget", "预算", r"预算\s*(?:改成|改为|调到|降到|提高到|到|为|给)?\s*(\d+(?:\.\d+)?)"),
-        ("bid", "出价", r"出价\s*(?:改成|改为|调到|降到|提高到|到|为|给)?\s*(\d+(?:\.\d+)?)"),
-        ("roi", "ROI", r"ROI\s*(?:改成|改为|调到|降到|提高到|到|为|给)?\s*(\d+(?:\.\d+)?)"),
+        ("budget", "预算", r"预算\s*(?:改成|改为|改到|调到|降到|提高到|到|为|给)?\s*(\d+(?:\.\d+)?)"),
+        ("bid", "出价", r"出价\s*(?:改成|改为|改到|调到|降到|提高到|到|为|给)?\s*(\d+(?:\.\d+)?)"),
+        ("roi", "ROI", r"ROI\s*(?:改成|改为|改到|调到|降到|提高到|到|为|给)?\s*(\d+(?:\.\d+)?)"),
     ):
         values = {float(x) for x in re.findall(pattern, body, re.I)}
         if len(values) > 1 or (key in proposed and values and proposed[key] not in values):
@@ -100,7 +166,7 @@ def spoken(text: str):
         bare = re.sub(r"[, \n]*(?:但|先|但先)?(?:别|不要|不)执行[。!]*$", "", bare)
     bare = re.sub(r"^(?:只|先|请|帮我|给我)?出(?:审批|待批)?卡[, :\n]*", "", bare)
     bare = re.sub(r"[, \n]*(?:只|先|请|帮我|给我)?出(?:审批|待批)?卡[。!]*$", "", bare)
-    bare = _MATERIAL.sub("", bare).strip(" ,、。")
+    bare = _MATERIAL.sub("", _CHANGE_MATERIAL.sub("", bare)).strip(" ,、。")
     pairs = corrected(bare)
     if pairs:
         amounts = "、".join(f"{b:g}元×{d:g}小时" for b, d in pairs)
@@ -117,7 +183,7 @@ def spoken(text: str):
         return [], "请补充这几条的预算和时长，或指定要沿用的原任务。", ""
     if (("小预算" in text and not re.search(r"\d+\s*元|预算\s*\d+", text))
             or ("短时长" in text and not re.search(r"\d+\s*(小时|[hH])|时长\s*\d+", text))):
-        return [], "请追问每条的具体预算和总时长，不能用历史金额代填。", ""
+        return [], "请确认每条的具体预算和总时长，不能用历史金额代填。", ""
     matches = _DURATION_LIST.findall(re.sub(r"预算\s*\d+(?:\.\d+)?\s*元?", "预算", text))
     if matches:
         values = [float(x) for x in re.split(r"[,、/]", matches[-1])]
@@ -165,7 +231,7 @@ def prefetch_body(snapshot, ledger, text, has_image):
                                       "alerts", "problems", "deltas", "heat_groups", "boost_summary") if k in snapshot}
     book = {k: v for k, v in ledger.items() if k != "rows"}
     data = {"live_snapshot": snap, "live_ledger": book}
-    counts = {key: len(snapshot.get(key) or []) for key in _COLUMNS}
+    counts = {key: len(snapshot[key]) if snapshot.get(key) is not None else None for key in _COLUMNS}
     counts["ledger"] = len(ledger.get("rows") or [])
     snap["row_totals"] = counts
     for key in ("heat_groups", "deltas", "boost_summary", "alerts", "problems"):

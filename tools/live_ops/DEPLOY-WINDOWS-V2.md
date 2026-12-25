@@ -6,6 +6,10 @@
 
 ## Windows 准备
 
+多计划普通查询会校验本机 `live.json` 的账号、店铺、计划、场景、读数时间及列表完整性，再读取对应 `recaps` 明细。先更新采集器，确认新快照就绪后再切换 LiveOps。缺页或身份不符应回源，实时查询、审批基线和关停复核仍须直查。
+
+切换前确认没有在投、待批或执行中任务。旧卡缺账号标识时须重新出卡。若出现状态损坏告警，保留备份，先查千川回执再处理，勿重复确认。采集间隔低于 1 秒、非数值或超出定时器上限时回退到 90 秒。
+
 1. 在 `C:\webot` 准备待部署源码和 Python 虚拟环境。核对外部抖音工程，确认 Node 能运行 `bin/dy.mjs`。千川 CLI 需支持以下参数。
 
    - `uni-live-campaigns --scene all --bid all --no-availability` 必须包含全域、乘方各自的控成本和放量四个完整列表。同步更新 CLI、采集器和 `qc_engine.py` 的校验。
@@ -28,9 +32,11 @@
 
 ## 看板与采集器
 
-1. 核对现有任务的工作目录和启动脚本，另存需替换的文件和原有数据。保留浏览器登录、环境变量、账号配置、历史读数及任务编号。看板源码在 [qc-dashboard](../../qc-dashboard/)，服务端与采集端的运行目录可以不同。
-2. 先更新接收端 `server.mjs`、`ops-log.mjs`、`video-utils.mjs`、`public/`（含 `plan-view.mjs`）。新版采集器使用 gzip 上报。核实 `HOST` 和 `DASHBOARD_PASSWORD`，仅本机访问时显式设 `HOST=127.0.0.1`。查看口令和 `INGEST_TOKEN` 分开配置。
-3. 等完整一轮采集和上传结束、机器人空闲，再同步切换外部 CLI、LiveOps 查询和复盘代码、`collector.mjs` 及其依赖 `ops-log.mjs`、`task-numbers.mjs`、`video-utils.mjs`。核对 `DY_ENGINEERING_DIR`、`DY_CDP_ENDPOINT`、`DASHBOARD_DATA_DIR` 与上报地址 `REMOTE_INGEST_URL`。仅在 CDP 地址匹配时从工作区复用身份校验，显式 `DY_EXPECT_AAVID`、`DY_EXPECT_SHOP_ID` 优先。
+遇到千川账号核验 HTTP 403，先在 `limits.json` 指定端口的浏览器检查投放页和账号权限。403 本身不能证明登录过期。若已跳到登录页，重新登录原账户后确认采集进程仍在运行，启动脚本可能停在 `pause`。以连续两轮 `meta.updatedAt` 推进、无 `meta.error` 且哨兵失败计数归零为恢复依据。文件修改时间也会在采集失败时更新。
+
+1. 核对现有任务的工作目录和启动脚本，另存需替换的文件和原有数据，用 SQLite 在线备份保存工作区的 `live_ops.db`。首次启动会给建议表补账号、计划和场景列，旧建议仍可查，缺少归属证据时不计入单场复盘。保留浏览器登录、环境变量、账号配置、历史读数及任务编号。看板源码在 [qc-dashboard](../../qc-dashboard/)，服务端与采集端的运行目录可以不同。
+2. 先更新接收端 `server.mjs`、`ops-log.mjs`、`video-utils.mjs`、`snapshot-integrity.mjs`、`public/`（含 `plan-view.mjs`）。新版采集器使用 gzip 上报。默认仅监听本机。内网访问须设置 `HOST` 和 `DASHBOARD_PASSWORD`，用登录页替代带口令的旧链接。查看口令和 `INGEST_TOKEN` 分开配置。
+3. 等完整一轮采集和上传结束、机器人空闲，再同步切换外部 CLI、LiveOps 查询和复盘代码、`collector.mjs` 及其依赖 `ops-log.mjs`、`task-numbers.mjs`、`video-utils.mjs`、`snapshot-integrity.mjs`。核对 `DY_ENGINEERING_DIR`、`DY_CDP_ENDPOINT`、`DASHBOARD_DATA_DIR` 与上报地址 `REMOTE_INGEST_URL`。远程上报用 HTTPS，Windows 也可经已核验在线的 Tailscale IPv4 节点上传。自定义工作区用 `LIVE_OPS_WORKSPACE` 指向同一目录。仅在 CDP 地址匹配时从工作区复用身份校验，显式 `DY_EXPECT_AAVID`、`DY_EXPECT_SHOP_ID` 优先。
 4. 核对启动脚本中最终生效的 `QC_PLAN_ID`。留空跟随在投计划，多条在投时优先乘方并按当日消耗选取。全部暂停时保留当天数据，页面仍显示真实状态。指定完整 ID 可固定查看。检查连续两轮 Windows `live.json` 与云端 `/api/live` 的 `meta.updatedAt`、`meta.complete`、`meta.sections` 和计划明细。上报失败时本机仍可更新。服务端拒绝不完整、无有效时间或倒序快照，主查询失败告警不改写历史归档。
 5. 复盘按 `/api/live?day=YYYY-MM-DD` 查看。当天每个计划的累计值只取一次，`planSnapshots` 与顶层当前计划不得相加。按达人查看 `daySummaries`，直播加热单独统计。`/api/videos` 和 CSV 支持按 `planId`、`awemeId` 筛选。乘方放量无调控页，追投、起量及搜索标为不适用。同达人同模式有多个计划时不能将共享素材读数归属给任一计划。
 

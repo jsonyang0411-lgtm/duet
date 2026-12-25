@@ -74,7 +74,7 @@ def preview_error(exc):
 
 def budget_text(engine, store, cards=()):
     ledger = engine.ledger()
-    pending = store.forecast(ledger, cards)
+    pending = store.forecast(ledger, cards, account=engine.account_digest())
     cap = ledger["session_added_budget_cap_yuan"]
     left = cap - ledger["session_added_budget_yuan"]
     def yuan(value):
@@ -82,6 +82,24 @@ def budget_text(engine, store, cards=()):
     return (f"本场额度 {yuan(cap)}｜已核实 {yuan(ledger['verified_yuan'])}｜待复核占用 {yuan(ledger['uncertain_yuan'])}"
             f"｜待审批 {yuan(pending) if pending is not None else '待核对'}｜当前可用 {yuan(left)}"
             f"｜若全部执行预计可用 {yuan(left-pending) if pending is not None else '待核对'}")
+
+
+def budget_inquiry(engine, store, body):
+    """仅回答机器人的新增额度。计划余额、平台消耗或调价建议仍交给参谋。"""
+    parts = re.split(r"[,、?。!]+", body.replace(" ", "").strip(",、?。!"))
+    if not all(re.fullmatch(
+            r"(?:请问|帮我查一下|查一下|看一下|查下|看下|查)?(?:现在|当前|本场|这场|机器人){0,2}"
+            r"(?:(?:还(?:能|可以)(?:追加|新增|加|投)多少(?:预算|额度)?)"
+            r"|(?:(?:还剩|剩余|可用)(?:多少)?(?:预算|额度)(?:还有|还剩|有|是)?(?:多少)?)"
+            r"|(?:(?:预算|额度)(?:还剩|剩余|还有|还可用|还能追加)多少)"
+            r"|(?:(?:放量)?(?:单条|本场)?(?:预算|额度)?上限(?:是|有)?(?:多少)?))"
+            r"(?:元|钱)?(?:呢)?", part) for part in parts):
+        return ""
+    try:
+        cap = engine.limits["budgets"]["single_nobid_max_yuan"]
+        return f"机器人放量单条上限 ¥{cap:g}\n" + budget_text(engine, store)
+    except (OSError, ValueError, KeyError, TypeError):
+        return "本轮未能核对配置或账本，未出卡、未执行。请发「状态」核对。"
 
 
 def add_forecast(engine, store, plans):
@@ -119,7 +137,7 @@ def _breakdown_lines(title: str, buckets: Dict[str, Dict[str, Any]]) -> List[str
     lines = [title]
     for name, sub in buckets.items():
         lines.append(f"· {name}：{sub['total']} 条（采纳 {sub['adopted']} / 拒绝 {sub['rejected']}"
-                     f" / 过期 {sub['expired']} / 待反馈 {sub['pending']}）｜净 {_pct(sub['net_rate'])}"
+                     f" / 过期 {sub['expired']} / 执行未成 {sub['failed']} / 待反馈 {sub['pending']}）｜净 {_pct(sub['net_rate'])}"
                      f"｜综合 {_pct(sub['overall_rate'])}")
     return lines
 
@@ -232,6 +250,13 @@ def requested_edit(text: str) -> str:
 def request_kind(text: str) -> str:
     """审批另走整句口令。快轨与参谋共用同一判断，避免否定词被当作素材关键词。"""
     _, body = command_target(text)
+    # “告别画面”等标题中的“别”不是指令；明确否定和倒装仍只允许分析。
+    room_verb = r"(?:再|给我|直接|自动|先|考虑|选择|选|做|用|放量|加投|投|上|开)"
+    if re.search(r"(?:不(?:要|用|准|许|必|能|想|需要)?|禁止|无需|(?<![\u4e00-\u9fff])别"
+                 rf"|(?:先|请|就|都|千万|还是|暂时|再)别|别(?=\s*{room_verb}))"
+                 rf"\s*(?:{room_verb}\s*)*(?:直播间)?画面"
+                 r"|画面\s*(?:先|暂时)?(?:不要|不用|别|禁止|无需|不)(?:再)?(?:投|用|做|选|考虑|放量|加投|上|开)?(?=\W|$|了|吧)", body):
+        return "analysis"
     if re.search(r"额度|上限", body) and re.search(r"改|调|提|升|放开|更新|增加|变了", body):
         return "limits"
     if re.search(r"(?:别|不(?:要|用|必|准|许)?|无需|禁止|取消|没让你)\s*(?:再|给我|自动|直接|急着|主动|先|给这条)?\s*"
@@ -664,10 +689,21 @@ def handle_fast_command(engine: Any, store: Any, text: str, source: str = "fast"
         return None
 
 
-def _fast_command(engine: Any, store: Any, text: str, source: str) -> Optional[FastResult]:
-    target, body = command_target(text)
-    if body in ("", "帮助", "help", "?"):              # body 已 NFKC，全角「？」在这里是半角
-        return FastResult(HELP_TEXT)
+READ_COMMANDS = ("查数", "查数 实时", "体检")
+_REALTIME_ALIASES = ("查数实时", "实时查数")
+VIDEO_RANK = re.compile(
+    r"(?:请|帮我|给我)?(?:只|仅)?(?:看一下|查一下|看看|看下|查下|查看|看|查|列出|排一下|排)?"
+    r"(?:当前|现在|本场|最新|实时)?(?:素材视频|视频素材|视频|素材)(?:的)?(?:按)?(?:成交(?:单量|订单|单数)?|出单)"
+    r"(?:排行榜|排名|排行|榜单|榜|排序)(?: ?(?:最新|实时))?[?。!]*")
+
+
+def standalone_read(body: str) -> bool:
+    """口语查数和素材排名须先排除图片、引用和合句，再分流到只读线程。"""
+    return body in _REALTIME_ALIASES or VIDEO_RANK.fullmatch(body) is not None
+
+
+def read_command(engine, target, body):
+    """只读线程只接受这些独立查询，不转发审批、预览或带上下文的对话。"""
     if body == "体检":
         report, code = engine.doctor()
         lines = [f"千川体检（退出码 {code}）：{'正常' if report['ok'] else '有异常'}",
@@ -677,9 +713,41 @@ def _fast_command(engine: Any, store: Any, text: str, source: str) -> Optional[F
                  f"· 在投大计划：{report['live_plans_found']} 个"]
         lines += [f"· 问题：{p}" for p in report.get("problems") or []]
         return FastResult("\n".join(lines))
-    if body in ("查数", "查数 实时"):
-        snap = engine.snapshot(fresh=body.endswith("实时"), png="auto", **target)
+    if body in ("查数", "查数 实时") or body in _REALTIME_ALIASES:
+        snap = engine.snapshot(fresh=body != "查数", png="auto", **target)
         return FastResult(snap["summary_text"], png_path=snap.get("png_path") or "")
+    if VIDEO_RANK.fullmatch(body):
+        snap = engine.video_snapshot(fresh="实时" in body or "最新" in body, **target)
+        source = snap.get("cache_source")
+        if snap.get("from_cache") or source in ("dashboard", "engine"):
+            origin = {"dashboard": "看板缓存", "engine": "引擎缓存"}.get(source, "缓存")
+        else:
+            origin = "实时直查" if snap.get("from_cache") is False or source == "live" else "来源未知"
+        stamp = f"{origin}｜{snap.get('snapshot_at') or '读数时间未知'}"
+        rows = []
+        for row in snap["videos"]:
+            n = row.get("orders") if isinstance(row, dict) else None
+            if type(n) in (int, float) and n >= 0 and math.isfinite(n):
+                rows.append(row)
+        if not rows:
+            return FastResult(f"未读到素材成交单数，无法排名。\n{stamp}")
+        rows.sort(key=lambda row: row["orders"], reverse=True)
+        lines = [f"大计划 {snap['plan']['id']}｜素材成交前 {min(10, len(rows))} 条", stamp]
+        for i, row in enumerate(rows[:10], 1):
+            title = " ".join((row.get("title") or "").split())[:32]
+            lines.append(f"{i}. {row['orders']:g} 单｜{row['material_id']} {title}".strip())
+        if len(rows) < len(snap["videos"]):
+            lines.append(f"另有 {len(snap['videos'])-len(rows)} 条未读到成交单数，未计入排名。")
+        return FastResult("\n".join(lines))
+    raise RequestError("不支持的只读查询")
+
+
+def _fast_command(engine: Any, store: Any, text: str, source: str) -> Optional[FastResult]:
+    target, body = command_target(text)
+    if body in ("", "帮助", "help", "?"):              # body 已 NFKC，全角「？」在这里是半角
+        return FastResult(HELP_TEXT)
+    if body in READ_COMMANDS:
+        return read_command(engine, target, body)
     review = re.fullmatch(r"(复核|重新审批)\s*[Qq]([0-9]{1,12})", body)
     if review:
         pid = f"Q{int(review[2])}"
@@ -850,6 +918,9 @@ def execute_approval(engine: Any, store: Any, parsed: Dict[str, Any], approver_i
             trace.event("blocked", plan_id=plan_id, reason="wrong_id", ok=False)
             lines.append(f"· {plan_id} 不存在或未登记。"+valid_cards(store))
             continue
+        group_id = row.get("group_id") or ""
+        if group_id and verb in ("确认", "执行", "强关") and row["status"] in ("uncertain", "failed"):
+            stopped_groups[group_id] = plan_id
         if row["status"] != "pending" and row["action"] == "heat_start" and hasattr(store, "group_items"):
             replacement = store.group_items("retry-" + plan_id)
             if replacement:
@@ -868,11 +939,11 @@ def execute_approval(engine: Any, store: Any, parsed: Dict[str, Any], approver_i
         if row["status"] != "pending":
             lines.append(f"· {plan_id} 已处理（{row['status']}），不重复操作。"+valid_cards(store))
             continue
-        group_id = row.get("group_id") or ""
         if group_id and group_id in stopped_groups:
             store.mark(plan_id, "skipped", {"why": stopped_groups[group_id]})
             stopped = store.get(stopped_groups[group_id])
-            reason = "未关停成功" if stopped and stopped["action"] == "heat_stop" else "结果不确定"
+            reason = "未关停成功" if stopped and stopped["action"] == "heat_stop" else (
+                "上次执行失败" if stopped and stopped["status"] == "failed" else "结果不确定")
             lines.append(f"⏭ {plan_id} 已跳过：同组 {stopped_groups[group_id]} {reason}")
             continue
         if verb in ("拒绝", "取消"):
@@ -908,8 +979,16 @@ def execute_approval(engine: Any, store: Any, parsed: Dict[str, Any], approver_i
             if extra.get("resolved"):
                 review_receipt(engine, store, extra["resolved"])
             if code not in (41, 42) and "state" not in extra and hasattr(engine, "ledger_latest"):
-                previous = engine.ledger_latest().get(plan_id, {})
-                if previous.get("state") in ("claimed", "uncertain"):
+                try:
+                    previous = engine.ledger_latest().get(plan_id, {})
+                except (OSError, ValueError, KeyError, TypeError):
+                    # 无法核验账本时不把异常当成未写入。
+                    previous = {"state": "uncertain"}
+                if previous.get("state") == "verified_success" and previous.get("digest") == row["digest"]:
+                    store.mark(plan_id, "executed", previous)
+                    lines.append(previous.get("receipt") or f"✅ {plan_id} 账本已核实执行成功")
+                    continue
+                if previous.get("state") in ("claimed", "uncertain", "verified_success"):
                     extra = {"state": "uncertain", "receipt": f"{plan_id} 执行中断，待复核"}
             if code == 41:
                 lines.append(format_abort(plan_id, extra, message))
@@ -917,6 +996,8 @@ def execute_approval(engine: Any, store: Any, parsed: Dict[str, Any], approver_i
                     stopped_groups[group_id] = plan_id
             elif code == 42:
                 lines.append(_replayed(store, plan_id, extra))
+                if group_id and extra.get("state") != "verified_success":
+                    stopped_groups[group_id] = plan_id
             elif row["action"] == "heat_start" and extra.get("state") in ("failed", "uncertain"):
                 lines.append(review_receipt(engine, store, plan_id))
                 if group_id and store.get(plan_id)["status"] == "uncertain":
