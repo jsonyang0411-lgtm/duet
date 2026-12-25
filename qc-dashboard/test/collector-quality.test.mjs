@@ -48,7 +48,7 @@ function fixture(t, withIdentity = true) {
     'search-boost-tasks': { day, planId: '21', ...list() },
     'boost-tasks': { day, planId: '21', ...list() },
   };
-  function poll(status = 0, remote = '', { preload = [], overrides = {}, loop = false } = {}) {
+  function poll(status = 0, remote = '', { preload = [], overrides = {}, loop = false, stderr } = {}) {
     write('reply.json', data);
     const env = { ...process.env, DASHBOARD_DATA_DIR: dir, LIVE_OPS_WORKSPACE: dir, DY_ENGINEERING_DIR: dir, DY_CDP_ENDPOINT: 'http://127.0.0.1:9',
       QC_PLAN_ID: '', REMOTE_INGEST_URL: remote, INGEST_TOKEN: remote ? 'local-test' : '' };
@@ -59,6 +59,7 @@ function fixture(t, withIdentity = true) {
       env: { ...env, ...overrides }, encoding: 'utf8', timeout: 8000,
     });
     assert.equal(result.status, status, result.stderr);
+    if (stderr) assert.match(result.stderr, stderr);
     return fs.existsSync(file('live.json')) ? read('live.json') : null;
   }
   return { data, heat, plan, poll, read, write, file, day };
@@ -956,4 +957,90 @@ test('停播和后续告警的上报正文均不包含本机账号', t => {
   const body = fs.readFileSync(file('payload'), 'utf8');
   assert.equal(body.trim().split('\n').length, 2);
   assert.doesNotMatch(body, /recapAccount|11110000|22220000/);
+});
+
+// 只在采集子进程中模拟文件系统竞争，平台读取仍走临时目录里的假 CLI。
+function lockFault(file, body) {
+  const script = file('lock-fault.mjs');
+  fs.writeFileSync(script, `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    const dir = process.env.DASHBOARD_DATA_DIR;
+    const lock = path.join(dir, '.collector.lock');
+    const mine = path.join(lock, String(process.pid));
+    const rival = path.join(lock, String(process.ppid));
+    const { unlinkSync, rmdirSync, renameSync } = fs;
+    const fail = code => { throw Object.assign(new Error(code), { code }); };
+    ${body}
+  `);
+  return ['--import', pathToFileURL(script).href];
+}
+
+test('释放采集锁和写告警同时失败时仍按原码停止，不重试账号异常', t => {
+  for (const code of [76, 77, 79]) {
+    const { file, poll, data } = fixture(t);
+    const initial = poll();
+    data['uni-live-campaigns'].code = code;
+    const preload = lockFault(file, `
+      fs.renameSync = (src, dst) => dst === path.join(dir, 'live.json') ? fail('EIO') : renameSync(src, dst);
+      fs.unlinkSync = p => p === mine ? fail('EPERM') : unlinkSync(p);
+    `);
+    const result = poll(code, '', { preload, loop: true, stderr: /采集告警更新失败.*EIO[\s\S]*释放采集锁失败.*EPERM/ });
+    assert.deepEqual(result, initial);
+  }
+});
+
+test('本轮释放标记失败，下轮可回收自己未清掉的标记，并能正常停止', t => {
+  const { file, poll } = fixture(t);
+  const preload = lockFault(file, `
+    fs.unlinkSync = p => {
+      if (p !== mine) return unlinkSync(p);
+      fs.unlinkSync = unlinkSync;
+      const reply = path.join(dir, 'reply.json');
+      fs.writeFileSync(reply, JSON.stringify({ 'uni-live-campaigns': { code: 79 } }));
+      fail('EPERM');
+    };
+  `);
+  poll(79, '', { preload, loop: true, overrides: { QC_POLL_SECONDS: '1' }, stderr: /释放采集锁失败.*EPERM/ });
+  assert.ok(!fs.existsSync(file('.collector.lock')));
+});
+
+test('过期锁同时被回收，目录已消失时继续原子抢锁，已有新持有者时退出', t => {
+  for (const rival of [true, false]) {
+    const { file, poll } = fixture(t);
+    const lock = file('.collector.lock');
+    fs.mkdirSync(lock);
+    fs.utimesSync(lock, new Date(0), new Date(0));
+    const preload = lockFault(file, `
+      fs.rmdirSync = p => {
+        if (p !== lock) return rmdirSync(p);
+        fs.rmdirSync = rmdirSync;
+        rmdirSync(lock);
+        if (!${rival}) fail('ENOENT');
+        fs.mkdirSync(lock);
+        fs.writeFileSync(rival, '');
+        fail('ENOTEMPTY');
+      };
+    `);
+    if (rival) {
+      assert.equal(poll(1, '', { preload, stderr: /已有采集进程占用/ }), null);
+      assert.deepEqual(fs.readdirSync(lock), [String(process.pid)]);
+      assert.ok(!fs.existsSync(file('calls')));
+    } else {
+      assert.ok(poll(0, '', { preload }).meta.complete);
+      assert.ok(!fs.existsSync(lock));
+    }
+  }
+});
+
+test('释放前锁已被替换，只保留新持有者，不把采集成功改成失败', t => {
+  const { file, poll } = fixture(t);
+  const preload = lockFault(file, `
+    fs.renameSync = (src, dst) => {
+      if (dst === path.join(dir, 'live.json')) renameSync(mine, rival);
+      return renameSync(src, dst);
+    };
+  `);
+  assert.ok(poll(0, '', { preload, stderr: /释放采集锁失败.*ENOENT/ }).meta.complete);
+  assert.deepEqual(fs.readdirSync(file('.collector.lock')), [String(process.pid)]);
 });

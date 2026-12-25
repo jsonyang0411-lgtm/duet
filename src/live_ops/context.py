@@ -5,7 +5,7 @@ import json
 import re
 import unicodedata
 
-from .commands import RequestError, budget_inquiry, command_target, parse_stack_pairs, request_kind
+from .commands import RequestError, budget_inquiry, command_target, explicit_video_pairs, parse_stack_pairs, request_kind
 
 THUMBNAIL_NOTE = "（只拿到缩略图：看不清的地方不要猜，告诉运营）"
 
@@ -35,6 +35,7 @@ def material_clue(text):
     # 改动只替换紧邻的上一条。另一条并列素材以及其他独立改动仍须核对。
     clues = []
     end = 0
+    text = unicodedata.normalize("NFKC", text)
     for match in _MATERIAL.finditer(text):
         if clues and (change := _CHANGE_MATERIAL.match(text, end)) and change.end() == match.start():
             clues.pop()
@@ -100,14 +101,21 @@ def rebuild_changes(text, proposed):
     number = r"\d+(?:\.\d+)?"
     edit = r"(?:改成|改为|改到|调到|调整到|降到|提高到|更正为|换成|改)"
     unit = r"(?:小时|h|元|分钟|分|秒|天|万元|万|[%％])"
+    # “2小时那条”限定旧任务，不能把旧值当作要重建的时长。
+    body = re.sub(r"(?<=\d)\s*块钱?", "元", body)
+    body = re.sub(rf"(?<![\d.]){number}\s*(?:小时|h|元)\s*的?[那这]一?条", "那条", body, flags=re.I)
+    if re.search(rf"(?<![#\d.]){number}\s*(?:或者?|还是|、|/)\s*{number}\s*元", body):
+        raise RequestError("请确认重建后的预算，不能混用档位")
     replacement = (rf"(?:(预算|出价|ROI|时长)\s*(?:从|原来是|原来|是|为)?\s*|(?<![\d.]))"
                    rf"{number}\s*({unit})?\s*[,，]?\s*{edit}\s*(?:\1\s*)?({number})?(?:\s*({unit}))?")
+
+    units = {"时长": "小时", "预算": "元", "出价": "元", "ROI": ""}
 
     def normalize_change(match):
         field, before, value, after = match.groups()
         if not field and not before:
             return match[0]
-        expected = {"时长": "小时", "预算": "元", "出价": "元", "ROI": ""}.get((field or "").upper())
+        expected = units.get((field or "").upper())
         for raw in (before, after):
             if raw:
                 actual = "小时" if raw.lower() == "h" else raw
@@ -119,23 +127,28 @@ def rebuild_changes(text, proposed):
         return f"{field or ''}{value}{expected or ''}"
 
     body = re.sub(replacement, normalize_change, body, flags=re.I)
+    # 带字段和不带字段的金额一起核对；出价后面的“元”只算出价。
+    fields = {"时长": "duration", "预算": "budget", "出价": "bid", "ROI": "roi"}
+    values = {key: set() for key in fields.values()}
+    params = (rf"(预算|出价|ROI|时长)\s*(?:{edit}|到|为|给)?\s*({number})(?:\s*({unit}))?"
+              rf"|(?<![\d.-])({number})\s*(元|小时|h\b)")
+    for match in re.finditer(params, body, re.I):
+        field, value, suffix, implicit, suffix_only = match.groups()
+        if field:
+            field = field.upper()
+            actual = "小时" if (suffix or "").lower() == "h" else suffix
+            if actual and actual != units[field]:
+                raise RequestError("重建参数单位不一致，请核对预算、出价和时长")
+        else:
+            field, value = ("预算" if suffix_only == "元" else "时长"), implicit
+        values[fields[field]].add(float(value))
     changes = {}
-    for key, label, pattern in (
-        ("duration", "时长", r"(?<![\d.-])(\d+(?:\.\d+)?)\s*(?:小时|[hH]\b)"),
-        ("budget", "预算", r"预算\s*(?:改成|改为|改到|调到|降到|提高到|到|为|给)?\s*(\d+(?:\.\d+)?)"),
-        ("bid", "出价", r"出价\s*(?:改成|改为|改到|调到|降到|提高到|到|为|给)?\s*(\d+(?:\.\d+)?)"),
-        ("roi", "ROI", r"ROI\s*(?:改成|改为|改到|调到|降到|提高到|到|为|给)?\s*(\d+(?:\.\d+)?)"),
-    ):
-        values = {float(x) for x in re.findall(pattern, body, re.I)}
-        if len(values) > 1 or (key in proposed and values and proposed[key] not in values):
+    for label, key in fields.items():
+        found = values[key]
+        if len(found) > 1 or (key in proposed and found and proposed[key] not in found):
             raise RequestError(f"请核对重建任务各自的{label}，不能混用档位")
-        if values:
-            changes[key] = values.pop()
-        elif key == "budget" and re.search(r"\d\s*元", body) and not re.search(r"出价|ROI", body, re.I):
-            yuan = re.findall(r"(\d+(?:\.\d+)?)\s*元", body)
-            if len(yuan) != 1 or proposed.get("budget", float(yuan[0])) != float(yuan[0]):
-                raise RequestError("请确认重建后的预算")
-            changes[key] = float(yuan[0])
+        if found:
+            changes[key] = found.pop()
         elif key in proposed:
             raise RequestError(f"未找到明确的新{label}，请核对原任务和改动值")
     if re.search(r"降价|降出价|调低出价|提高出价|改出价", body) and "bid" not in changes:
@@ -154,6 +167,8 @@ def spoken(text: str):
         if "时长" in text and (matches := _DURATION_LIST.findall(text)):
             reason += "原话最后一组时长为 " + re.sub(r"\s*[,、/]\s*", "、", matches[-1]) + " 小时。"
         return [], reason, ""
+    if kind == "heat_start" and (pairs := explicit_video_pairs(command_target(text)[1])):
+        return pairs, "", "只给原话指定的视频出卡，禁止使用直播间画面。"
     if len(set(material_clue(text))) > 1 and len(re.findall(r"\d+元?\s*[-—–]\s*\d", text)) >= 2:
         return [], "请只确认每档对应哪条素材。", ""
     bare = "\n".join(line.strip() for line in text.splitlines()

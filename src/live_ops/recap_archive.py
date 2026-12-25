@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
 import os
 import re
 import tempfile
@@ -31,7 +32,11 @@ def _publish(path, data, *, exclusive=False):
         else:
             os.replace(temp, path)
     finally:
-        Path(temp).unlink(missing_ok=True)
+        # 发布结果以创建链接或替换文件为准，临时文件占用不能覆盖原结果。
+        try:
+            Path(temp).unlink(missing_ok=True)
+        except OSError as exc:
+            logging.getLogger(__name__).warning("清理临时文件失败（%s）", type(exc).__name__)
 
 
 def _save(path, value):

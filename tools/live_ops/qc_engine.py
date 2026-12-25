@@ -25,6 +25,7 @@ from contextvars import ContextVar, copy_context
 from copy import deepcopy
 import importlib.util
 import json
+import logging
 import os
 import re
 import secrets
@@ -2515,7 +2516,11 @@ class Engine:
                     continue
                 return plan["plan_id"]
             finally:
-                os.unlink(tmp)
+                # 发布结果以创建链接或替换文件为准，临时文件占用不能覆盖原结果。
+                try:
+                    os.unlink(tmp)
+                except OSError as exc:
+                    logging.getLogger(__name__).warning("清理临时文件失败（%s）", type(exc).__name__)
 
     # ---- commit -------------------------------------------------------------------------------------------------
 
@@ -3113,6 +3118,32 @@ class Engine:
                                       "detail": f"{target['id']} 状态已变为 {row['status_text'] or row['status'] or '未知'}"}
         return changed or unreadable
 
+    @staticmethod
+    def _matches_no_change(command, args, data):
+        """执行模式下一次只发一个目标。创建命令与带原任务约束的起量关停不返回无需变更。"""
+        if command.endswith(("-start", "-create")) or (command == "boost-stop" and "--from" in args):
+            return False
+        if data.get("executed") is not True or ("command" in data and data["command"] != command):
+            return False
+        # CLI 以 --task 为目标时按任务核对，起量暂停的 --from 只是约束，目标仍是 --id。
+        params = dict(zip(args[::2], args[1::2]))
+        target = params.get("--task", params.get("--id"))
+        items = data.get("items")
+        if not target or not isinstance(items, list) or len(items) != 1:
+            return False
+        item = items[0]
+        if (not isinstance(item, dict) or item.get("outcome") != "NO_CHANGE_NEEDED"
+                or item.get("targetId") != target):
+            return False
+        if command == "boost-edit":
+            # 同时编辑预算、时长也只返回一个总目标，另有各步的独立写入次数。
+            steps = data.get("steps")
+            return isinstance(steps, dict) and bool(steps) and all(
+                isinstance(step, dict) and step.get("outcome") == "NO_CHANGE_NEEDED"
+                and type(step.get("platformWrites")) is int and step["platformWrites"] == 0
+                for step in steps.values())
+        return True
+
     def _execute(self, plan: dict, *, check_stop=False) -> tuple:
         """本文件唯一带 ``--execute`` 的地方。逐条串行，第一条不是「已核实成功」就停，绝不重试。"""
         results, state, code = [], "verified_success", EXIT_OK
@@ -3204,18 +3235,21 @@ class Engine:
                            and isinstance(summary, dict) and not summary.get("wroteToPlatform")
                            and ("overall" not in summary or summary["overall"] == overall)
                            and isinstance(items, list))
-            if overall == "NO_CHANGE" and (not zero_writes or any(
-                    not isinstance(it, dict) or it.get("outcome") != "NO_CHANGE_NEEDED" for it in items)):
-                detail.update(outcome="UNCERTAIN", category="command", summary="无需变更与写入回执不一致，请先复核")
-                return "uncertain", EXIT_ERROR_OR_UNCERTAIN, results
-            if result.code == 0 and overall in ("VERIFIED", "NO_CHANGE"):
+            if overall == "NO_CHANGE":
+                if result.code == 0 and zero_writes and self._matches_no_change(command, args, data):
+                    continue
+                detail.update(outcome="UNCERTAIN", conflict=True, category="command",
+                              summary="无需变更回执不完整或与本次操作不一致，请先复核")
+                code = result.code if result.code in (*URGENT_EXITS, EXIT_INTERRUPTED) else EXIT_ERROR_OR_UNCERTAIN
+                return "uncertain", code, results
+            if result.code == 0 and overall == "VERIFIED":
                 if command != "heat-start":
                     continue
                 task = detail.get("task_id")
                 parent = data.get("plan")
                 back = data.get("readBack")
                 # 平台未直接返回新编号时，CLI 可以通过名称和写前基线找回唯一新任务。
-                if (overall == "VERIFIED" and data.get("executed") is True
+                if (data.get("executed") is True
                         and detail.get("platform_writes") == 1 and task and int(task) > 0
                         and not data.get("anomalies") and isinstance(parent, dict)
                         and str(parent.get("id")) == plan["live_plan_id"] and parent.get("scene") == plan["scene"]

@@ -217,7 +217,8 @@ def test_unverified_stop_never_unlocks_replacements(rig, failure):
             if "--execute" in argv and argv[3] == "heat-stop" and CUSTOM in argv:
                 rig.fake.execute_answer = {"refused": (2, {"overall":"REFUSED", "platformWrites":0}),
                                            "uncertain": (1, None), "partial": (1, {"overall":"PARTIAL"}),
-                                           "no_change": (0, {"overall":"NO_CHANGE", "platformWrites":0})}[failure]
+                                           "no_change": (0, {"overall": "NO_CHANGE", "platformWrites": 0, "executed": True,
+                                                             "items": [{"targetId": CUSTOM, "outcome": "NO_CHANGE_NEEDED"}]})}[failure]
             return rig.fake(argv)
         rig.engine.runner = fake
     approve(rig, "确认 Q2 Q3" if failure in ("missing", "forged") else "确认 Q1-Q3")

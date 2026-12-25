@@ -247,16 +247,39 @@ def requested_edit(text: str) -> str:
     return match[1] if match else ""
 
 
+# 只识别直接修饰“画面”的否定词；“告别画面”“识别画面”等标题不能误判。
+_ROOM_VERB = r"(?:再|给我?|帮我|直接|自动|先|考虑|选择?|做|用|放量|加投|补投|投|上|开|[这那](?:个|条|场)?)"
+_ROOM_VETO = re.compile(
+    r"(?:不(?:要|用|准|许|必|能|想|需要)?|禁止|无需|(?<![\u4e00-\u9fff])别"
+    rf"|(?:先|请|就|都|千万|还是|暂时|再)别|别(?=\s*{_ROOM_VERB}))"
+    rf"\s*(?:{_ROOM_VERB}\s*)*(?:直播间)?画面(?:\s*(?:补投|加投|放量))?"
+    rf"|(?:直播间)?画面\s*(?:先|暂时)?(?:不要|不用|别|禁止|无需|不)\s*(?:{_ROOM_VERB}\s*)*(?=\W|$|了|吧)")
+
+
+def explicit_video_pairs(body: str) -> List[Tuple[float, float]]:
+    """只放行完整的“否定画面，给指定素材放量”两句，后续仍要核对素材归属。"""
+    parts = re.split(r"[,;。]", body, maxsplit=1)
+    if len(parts) != 2 or not _ROOM_VETO.fullmatch(parts[0].strip()):
+        return []
+    match = re.fullmatch(r"(?:只|改|换|再)?给\s*(?:素材|视频)\s*(?:ID|编号)?\s*[0-9]{4,24}"
+                         r"\s*(?:放量|补投|加投)\s*(.+)", parts[1].strip(" 。!"), re.I)
+    if not match:
+        return []
+    tiers = re.sub(r"\s*[-—–]\s*", "-", match[1])
+    single = _STACK_PAIR.fullmatch(tiers)
+    pairs = [(float(single[1]), float(single[2]))] if single else _pair_values(tiers)
+    try:
+        _check_stack_values(pairs)
+    except RequestError:
+        return []
+    return pairs
+
+
 def request_kind(text: str) -> str:
     """审批另走整句口令。快轨与参谋共用同一判断，避免否定词被当作素材关键词。"""
     _, body = command_target(text)
-    # “告别画面”等标题中的“别”不是指令；明确否定和倒装仍只允许分析。
-    room_verb = r"(?:再|给我|直接|自动|先|考虑|选择|选|做|用|放量|加投|投|上|开)"
-    if re.search(r"(?:不(?:要|用|准|许|必|能|想|需要)?|禁止|无需|(?<![\u4e00-\u9fff])别"
-                 rf"|(?:先|请|就|都|千万|还是|暂时|再)别|别(?=\s*{room_verb}))"
-                 rf"\s*(?:{room_verb}\s*)*(?:直播间)?画面"
-                 r"|画面\s*(?:先|暂时)?(?:不要|不用|别|禁止|无需|不)(?:再)?(?:投|用|做|选|考虑|放量|加投|上|开)?(?=\W|$|了|吧)", body):
-        return "analysis"
+    if _ROOM_VETO.search(body):
+        return "heat_start" if explicit_video_pairs(body) else "analysis"
     if re.search(r"额度|上限", body) and re.search(r"改|调|提|升|放开|更新|增加|变了", body):
         return "limits"
     if re.search(r"(?:别|不(?:要|用|必|准|许)?|无需|禁止|取消|没让你)\s*(?:再|给我|自动|直接|急着|主动|先|给这条)?\s*"

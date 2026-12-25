@@ -1518,7 +1518,10 @@ def test_overall_advisor_keeps_scene_for_the_turn_and_resets_it(rig):
 def test_overall_receipt_and_approval_state_agree(rig, outcome, code, expected, word):
     rig.fake.plan.update(scene="overall", adlabScene=1)
     commands.handle_fast_command(rig.engine, rig.store, "乘方 暂停 " + NOBID)
-    rig.fake.execute_answer = (code, {"overall": outcome, "platformWrites": int(code != 0)})
+    data = {"overall": outcome, "platformWrites": int(code != 0)}
+    if outcome == "NO_CHANGE":
+        data.update(executed=True, items=[{"targetId": NOBID, "outcome": "NO_CHANGE_NEEDED"}])
+    rig.fake.execute_answer = (code, data)
     parsed = commands.parse_approval("确认 Q1")
     reply = commands.execute_approval(rig.engine, rig.store, parsed, APPROVER)
     assert word in reply and "乘方" in reply and NOBID in reply

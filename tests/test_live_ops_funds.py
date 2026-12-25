@@ -68,7 +68,7 @@ def test_contradictory_no_change_keeps_budget(engine, fake, extra):
 def test_no_change_execute_mode_without_write_does_not_count(engine, fake):
     card = engine.prepare("plan_roi", {"to": 16.2})
     fake.execute_answer = 0, {"overall": "NO_CHANGE", "platformWrites": 0, "executed": True,
-                              "items": [{"outcome": "NO_CHANGE_NEEDED"}]}
+                              "items": [{"targetId": PLAN, "outcome": "NO_CHANGE_NEEDED"}]}
     assert approve(engine, card)["state"] == "verified_success"
     assert engine.roi_drops_today() == 0
 

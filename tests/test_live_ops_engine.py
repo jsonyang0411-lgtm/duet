@@ -2215,7 +2215,8 @@ def test_overall_video_metrics_and_no_change_not_charged(engine, fake):
     metrics = call[call.index("--metrics") + 1].split(",")
     assert {"basic_stat_cost_for_roi2_v2", "live_watch_count_for_roi2_v2", "total_pay_order_count_for_roi2"} <= set(metrics)
     card = engine.prepare("plan_roi", {"to": 17.6})
-    fake.execute_answer = (0, {"overall": "NO_CHANGE", "platformWrites": 0})
+    fake.execute_answer = (0, {"overall": "NO_CHANGE", "platformWrites": 0, "executed": True,
+                               "items": [{"targetId": PLAN, "outcome": "NO_CHANGE_NEEDED"}]})
     assert "无需变更" in approve(engine, card)["receipt"]
     assert engine.roi_drops_today() == 0
 

@@ -1310,11 +1310,14 @@ async function collect(fromDir) {
   if (!fromDir) await publish(snap);
 }
 
+// 只重试本进程上轮未能移除的标记。不能凭 PID 相同就回收仍在使用的锁。
+let pendingUnlock = null;
+
 // 单文件原子替换已防半写，同目录的两个采集进程还需要避免相互覆盖流水和快照。
 function lockCollector() {
   const dir = path.join(DATA_DIR, '.collector.lock');
   const busy = new Error('已有采集进程占用数据目录，本轮不写入');
-  if (fs.existsSync(dir)) {
+  try {
     const owners = fs.readdirSync(dir);
     if (!owners.length) {
       // 兼容旧版在创建目录和写进程号之间退出留下的空锁。
@@ -1322,31 +1325,41 @@ function lockCollector() {
     } else {
       const [owner] = owners;
       if (owners.length !== 1 || !/^[1-9]\d*$/.test(owner)) throw busy;
-      try {
-        process.kill(Number(owner), 0);
-        throw busy;
-      } catch (error) {
-        if (error.code !== 'ESRCH') throw busy;
+      const file = path.join(dir, owner);
+      if (file !== pendingUnlock) {
+        try {
+          process.kill(Number(owner), 0);
+          throw busy;
+        } catch (error) {
+          if (error.code !== 'ESRCH') throw busy;
+        }
       }
-      fs.unlinkSync(path.join(dir, owner));
+      fs.unlinkSync(file);
     }
-    // 新持有者的锁目录始终非空，并发回收不会误删它。
+    // 只删空目录。并行回收者若已发布新锁，不能继续清理它。
     fs.rmdirSync(dir);
+  } catch (err) {
+    if (err.code === 'ENOTEMPTY' || err.code === 'EEXIST') throw busy;
+    if (err.code !== 'ENOENT') throw err;
+    if (fs.existsSync(dir)) throw busy;
   }
   const staging = fs.mkdtempSync(dir + '.');
-  const pidFile = path.join(staging, String(process.pid));
+  const pid = String(process.pid);
   try {
-    fs.writeFileSync(pidFile, '', { flag: 'wx' });
+    fs.writeFileSync(path.join(staging, pid), '', { flag: 'wx' });
     fs.renameSync(staging, dir);
   } catch (err) {
     fs.rmSync(staging, { recursive: true, force: true });
     if (fs.existsSync(dir)) throw busy;
     throw err;
   }
+  pendingUnlock = null;
   return () => {
-    fs.renameSync(dir, staging);
-    fs.unlinkSync(pidFile);
-    fs.rmdirSync(staging);
+    // 只移除自己的进程号，避免 Windows 整目录重命名失败或误移走新持有者。
+    pendingUnlock = path.join(dir, pid);
+    fs.unlinkSync(pendingUnlock);
+    pendingUnlock = null;
+    fs.rmdirSync(dir);
   };
 }
 
@@ -1355,20 +1368,28 @@ async function runOnce(fromDir) {
   try {
     await collect(fromDir);
   } catch (err) {
-    // 主查询失败只更新告警，保留最后完整读数和采集时间，不覆盖当日归档。
+    // 主查询失败只更新告警。告警落盘或清理出错均不得覆盖登录、风控和账号退出码。
     if (!fromDir) {
-      const previous = readJsonFile(LIVE_PATH);
-      if (previous?.meta.complete) {
-        previous.meta.error = '采集失败，显示上次完整数据';
-        previous.meta.failedAt = new Date().toISOString();
-        save(LIVE_PATH, previous);
-        const { recap, recaps, recapAccount, ...snap } = previous;
-        await publish(snap);
+      try {
+        const previous = readJsonFile(LIVE_PATH);
+        if (previous?.meta.complete) {
+          previous.meta.error = '采集失败，显示上次完整数据';
+          previous.meta.failedAt = new Date().toISOString();
+          save(LIVE_PATH, previous);
+          const { recap, recaps, recapAccount, ...snap } = previous;
+          await publish(snap);
+        }
+      } catch (noticeError) {
+        warn(`采集告警更新失败：${noticeError.code || noticeError.message}`);
       }
     }
     throw err;
   } finally {
-    release();
+    try {
+      release();
+    } catch (err) {
+      warn(`释放采集锁失败：${err.code || err.message}`);
+    }
   }
 }
 
