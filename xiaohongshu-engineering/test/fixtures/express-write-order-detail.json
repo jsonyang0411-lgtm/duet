@@ -1,0 +1,56 @@
+{
+  "_note": "The SHAPE of a real order/detail answer for a 已发货未签收 order (read only, 2026-10-13), every value replaced: the keys and types are the platform's, the values are made up. Only the keys the tool reads matter; the rest show what else comes with them (buyer fields are SECRET-* markers: nothing of them may reach a result).",
+  "code": 0,
+  "success": true,
+  "msg": "ok",
+  "data": {
+    "fulfillment_package": {
+      "package_id": "P100000000000000001",
+      "status": 6,
+      "status_desc": "已发货未签收",
+      "logistics": "auto",
+      "logistics_type": 7,
+      "type": "normal",
+      "type_desc": "现货订单",
+      "send_from": "001",
+      "plan_info_id": "PLAN000000000000000000A1",
+      "forbid_modify_express": false,
+      "forbid_modify_address": false,
+      "forbid_online_pickup_delivery": false,
+      "forbid_work_order_delivery": false,
+      "support_supplement": true,
+      "special_type": 0,
+      "overdue_status": 0,
+      "after_sale_status": 1,
+      "express_company_code": "zto",
+      "express_company_name": "中通速递",
+      "express_no": "ZT000000000001",
+      "pick_up_order_infos": [],
+      "user_info": { "name": "SECRET-BUYER", "phone": "SECRET-PHONE", "address": "SECRET-ADDRESS", "nick_name": "SECRET-NICK" },
+      "user_id": "SECRET-USER",
+      "seller_id": "SECRET-SELLER",
+      "skus": [
+        { "sku_id": "SKU000000000000000000A1", "shipped": true, "can_ship": false, "express_company_code": "zto", "express_no": "ZT000000000001", "sku_name": "SECRET-TITLE" },
+        { "sku_id": "SKU000000000000000000A2", "shipped": true, "can_ship": false, "express_company_code": "zto", "express_no": "ZT000000000001", "sku_name": "SECRET-TITLE" }
+      ],
+      "delivery_packages": [
+        {
+          "delivery_package_id": "D100000000000000001",
+          "package_id": "P100000000000000001",
+          "status": 6,
+          "status_desc": "已发货未签收",
+          "express_company_code": "zto",
+          "express_company_name": "中通速递",
+          "express_no": "ZT000000000001",
+          "express_extended_info": { "deliverProduct": "ELECTRONIC_SHEET", "isMerge": "F", "needRecheckExpress": "false", "deliveryFrom": "OPENAPI", "erpAppId": "SECRET-ERP" },
+          "shipped_at": "2026-10-11 09:00:00",
+          "pickup_at": "2026-10-11 09:30:00",
+          "skus": [
+            { "sku_id": "SKU000000000000000000A1", "shipped": true, "can_ship": false, "express_company_code": "zto", "express_company_name": "中通速递", "express_no": "ZT000000000001", "sku_name": "SECRET-TITLE" },
+            { "sku_id": "SKU000000000000000000A2", "shipped": true, "can_ship": false, "express_company_code": "zto", "express_company_name": "中通速递", "express_no": "ZT000000000001", "sku_name": "SECRET-TITLE" }
+          ]
+        }
+      ]
+    }
+  }
+}

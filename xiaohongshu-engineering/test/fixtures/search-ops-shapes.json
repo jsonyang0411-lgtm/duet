@@ -1,0 +1,57 @@
+{
+  "_note": "The shapes of the real answers of the 搜索运营 page (2026-10-13): field names, types and nesting; every value is made up. Whole numbers and decimals are mixed as the platform mixes them; relatedItems is ABSENT (not an empty list) on a word with no related item of the shop.",
+  "wordRow": {
+    "keywordId": "kw0000000000000000000000000000a1",
+    "keyword": "示例词甲",
+    "keywordTags": ["标签甲"],
+    "isIndustryHotKeyword": false,
+    "hint": "",
+    "firstCategoryId": "cat-a-0000000000000001",
+    "firstCategoryName": "类目甲",
+    "secondCategoryId": "cat-a-0000000000000011",
+    "secondCategoryName": "类目甲一",
+    "searchQv7dIndex": 81234.5,
+    "searchQv7dIndexRatio": 0.125,
+    "searchQv7d": 321,
+    "searchQv7dRatio": 0.125,
+    "goodsNoteDgmv7dIndex": 70000,
+    "goodsNoteDgmv7dIndexRatio": 0,
+    "goodsNoteDgmv7d": 0,
+    "dgmv7dRank": 0,
+    "dgmv7dRankDiff": 0,
+    "impNum7dRank": 0,
+    "impNum7dRankDiff": 0,
+    "impSellerNum7d": 0,
+    "impSellerNum7dRatio": 0,
+    "searchKeywordOw": 33.33,
+    "searchKeywordOwRatio": 0,
+    "relatedItemCnt": 2,
+    "relatedItems": [
+      { "id": "item-0001", "name": "ITEM-NAME-ZZZ", "image": "https://img.example/item-0001", "minPrice": 0, "maxPrice": 0, "impUserNum7d": 0, "goodsNoteNum": 0, "targetSkuId": "sku-0001", "targetSkuName": "SKU-NAME-ZZZ" },
+      { "id": "item-0002", "name": "ITEM-NAME-YYY", "image": "https://img.example/item-0002", "minPrice": 0, "maxPrice": 0, "impUserNum7d": 0, "goodsNoteNum": 0, "targetSkuId": "sku-0002", "targetSkuName": "SKU-NAME-YYY" }
+    ],
+    "relatedHotNotes": [
+      { "id": "note-0001", "title": "NOTE-TITLE-ZZZ", "type": 1, "userId": "AUTHOR-ID-ZZZ", "image": "https://img.example/note-0001", "imageWidth": 900, "imageHeight": 1200, "likeCount": 12, "createTime": "2026-01-02 03:04:05", "xsec_token": "TOKEN-ZZZ", "haveGoodsSeller": true },
+      { "id": "note-0002", "title": "NOTE-TITLE-YYY", "type": 2, "userId": "AUTHOR-ID-YYY", "image": "https://img.example/note-0002", "imageWidth": 1080, "imageHeight": 1920, "likeCount": 0, "createTime": "2026-01-03 04:05:06", "xsec_token": "TOKEN-YYY", "haveGoodsSeller": false }
+    ]
+  },
+  "noteRow": {
+    "id": "note-1001", "title": "NOTE-TITLE-XXX", "type": 1, "userId": "AUTHOR-ID-XXX", "userNickName": "AUTHOR-NAME-XXX", "userAvatar": "https://img.example/avatar-xxx",
+    "image": "https://img.example/note-1001", "imageWidth": 900, "imageHeight": 1200, "likeCount": 7, "createTime": "2026-01-04 05:06:07", "xsec_token": "TOKEN-XXX", "haveGoodsSeller": true
+  },
+  "noteData": {
+    "beginDate": "2026-01-05", "endDate": "2026-01-11", "slogan": "示例标语",
+    "data": {
+      "searchImpUserNum7d": 1200, "searchImpUserNum7dRatio": 0.5, "searchImpUserNum7dExcellent": 5000,
+      "newPublishNote7d": 3, "newPublishNote7dRatio": 0, "newPublishNote7dExcellent": 40,
+      "searchImpNoteNum7d": 9, "searchImpNoteNum7dRatio": -0.25, "searchImpNoteNum7dExcellent": 300,
+      "searchGoodsImpClickRatio7d": 0.02, "searchGoodsImpClickRatio7dRatio": 0.1,
+      "searchGoodsClickPayRatio7d": 0.05, "searchGoodsClickPayRatio7dRatio": 0
+    }
+  },
+  "filterMap": {
+    "KEYWORD_CROWD": [{ "label": "人群甲", "value": 1 }, { "value": 2, "label": "人群乙" }],
+    "KEYWORD_INTENT_GROUP": [{ "label": "类型甲", "value": 1 }, { "value": 2, "label": "类型乙" }, { "value": 3, "label": "类型丙" }],
+    "KEYWORD_TAG": [{ "label": "标签甲", "value": 1 }, { "label": "标签乙", "value": 2 }]
+  }
+}

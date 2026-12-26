@@ -1,0 +1,19 @@
+{
+  "name": "xiaohongshu-engineering",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Xiaohongshu 千帆 tool layer: 商品, 订单, 数据中心, 乘风推广",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "xhs": "bin/xhs.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "extract:bundle": "node tools/extract-bundle.mjs",
+    "render:feature-map": "node tools/render-feature-map.mjs",
+    "extract:metrics": "node tools/extract-metrics.mjs"
+  }
+}

@@ -1,0 +1,5 @@
+{
+ "_note": "The answer of POST /api/edith/product/query_product_draft_list_v3 for an account with no draft, as read live on 2026-10-13 (page transport and HTTP transport gave the same bytes): body {pageNo: 1, pageSize: 20}; HTTP 200. No value here is account data. The row shape of productDrafts has NOT been seen on this account — only the page code (itemark 8591.80981179.js) says what a row holds.",
+ "request": { "pageNo": 1, "pageSize": 20 },
+ "response": { "code": 0, "success": true, "msg": "成功", "data": { "draftIds": [], "total": 0 } }
+}

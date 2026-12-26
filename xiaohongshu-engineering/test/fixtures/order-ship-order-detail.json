@@ -1,0 +1,253 @@
+{
+  "_note": "The SHAPE of a real order/detail answer for a 待发货 order (status 4, ONE un-shipped delivery package of two SKUs), read only 2026-10-13 with the delivery drawer's body {package_id, need_sku_electronic_pick_status: true}; every value replaced: the keys and types are the platform's, the values are made up. The delivery package's id equals the order's package id (seen on all five orders of the account). Buyer and shop fields are SECRET-* markers: nothing of them may reach a result.",
+  "code": 0,
+  "success": true,
+  "msg": "ok",
+  "data": {
+    "fulfillment_package": {
+      "package_id": "P100000000000000001",
+      "status": 4,
+      "status_desc": "待配货",
+      "type": "normal",
+      "type_desc": "现货订单",
+      "logistics": "auto",
+      "logistics_type": 7,
+      "send_from": "001",
+      "plan_info_id": "PLAN000000000000000000A1",
+      "order_tag_list": [
+        "TAG_ONE",
+        "TAG_TWO"
+      ],
+      "order_tag_info_list": [],
+      "forbid_online_pickup_delivery": false,
+      "forbid_work_order_delivery": false,
+      "forbid_modify_address": false,
+      "forbid_modify_express": false,
+      "support_supplement": false,
+      "support_change_price": 0,
+      "support_carriage_insurance": false,
+      "can_consult": true,
+      "special_type": 0,
+      "overdue_status": 0,
+      "after_sale_status": 1,
+      "after_sale_status_desc": "无售后",
+      "first_after_sale_status": 1,
+      "second_after_sale_status": 0,
+      "black_list": false,
+      "actual_paid": 2468,
+      "total_order_amount": 2468,
+      "shipping_fee": 0,
+      "ordered_at": "2026-10-01 10:00:00",
+      "paid_at": "2026-10-01 10:01:00",
+      "promise_last_ship_at": "2026-10-03 10:00:00",
+      "delivery_packages": [
+        {
+          "delivery_package_id": "P100000000000000001",
+          "package_id": "P100000000000000001",
+          "status": 4,
+          "status_desc": "待配货",
+          "skus": [
+            {
+              "sku_id": "SKU00000000000000000A1",
+              "sku_name": "SECRET-TITLE",
+              "display_name": "SECRET-TITLE",
+              "sku_specification": "SECRET-SPEC",
+              "image": "https://secret.example/img",
+              "sku_quantity": 1,
+              "sku_raw_price": 1234,
+              "sku_sold_price": 1234,
+              "sku_changed_raw_price": 1234,
+              "sku_total_paid_amount": 1234,
+              "sku_origin_total_paid_amount": 1234,
+              "sku_total_merchant_discount": 0,
+              "sku_total_red_discount": 0,
+              "sku_tag": 0,
+              "delivery_mode": 0,
+              "composite_flag": false,
+              "can_ship": true,
+              "shipped": false,
+              "electronic_pick_status": 0,
+              "support_no_logistics_delivery": false,
+              "after_sale_status": 1,
+              "after_sale_status_desc": "无售后",
+              "first_after_sale_status": 1,
+              "second_after_sale_status": 0,
+              "reopen_after_sale_status": 0,
+              "abnormal_list": [],
+              "child_skus": [],
+              "scskus": [
+                {
+                  "sku_id": "SKU00000000000000000A1",
+                  "name": "SECRET-TITLE",
+                  "quantity": 1
+                }
+              ],
+              "sell_guarantee_info_list": [
+                {
+                  "name": "SECRET-GUARANTEE"
+                }
+              ],
+              "delivery_time_info": {
+                "time_type": 1,
+                "value": "48"
+              }
+            },
+            {
+              "sku_id": "SKU00000000000000000A2",
+              "sku_name": "SECRET-TITLE",
+              "display_name": "SECRET-TITLE",
+              "sku_specification": "SECRET-SPEC",
+              "image": "https://secret.example/img",
+              "sku_quantity": 1,
+              "sku_raw_price": 1234,
+              "sku_sold_price": 1234,
+              "sku_changed_raw_price": 1234,
+              "sku_total_paid_amount": 1234,
+              "sku_origin_total_paid_amount": 1234,
+              "sku_total_merchant_discount": 0,
+              "sku_total_red_discount": 0,
+              "sku_tag": 0,
+              "delivery_mode": 0,
+              "composite_flag": false,
+              "can_ship": true,
+              "shipped": false,
+              "electronic_pick_status": 0,
+              "support_no_logistics_delivery": false,
+              "after_sale_status": 1,
+              "after_sale_status_desc": "无售后",
+              "first_after_sale_status": 1,
+              "second_after_sale_status": 0,
+              "reopen_after_sale_status": 0,
+              "abnormal_list": [],
+              "child_skus": [],
+              "scskus": [
+                {
+                  "sku_id": "SKU00000000000000000A2",
+                  "name": "SECRET-TITLE",
+                  "quantity": 1
+                }
+              ],
+              "sell_guarantee_info_list": [
+                {
+                  "name": "SECRET-GUARANTEE"
+                }
+              ],
+              "delivery_time_info": {
+                "time_type": 1,
+                "value": "48"
+              }
+            }
+          ]
+        }
+      ],
+      "skus": [
+        {
+          "sku_id": "SKU00000000000000000A1",
+          "sku_name": "SECRET-TITLE",
+          "display_name": "SECRET-TITLE",
+          "sku_specification": "SECRET-SPEC",
+          "image": "https://secret.example/img",
+          "sku_quantity": 1,
+          "sku_raw_price": 1234,
+          "sku_sold_price": 1234,
+          "sku_changed_raw_price": 1234,
+          "sku_total_paid_amount": 1234,
+          "sku_origin_total_paid_amount": 1234,
+          "sku_total_merchant_discount": 0,
+          "sku_total_red_discount": 0,
+          "sku_tag": 0,
+          "delivery_mode": 0,
+          "composite_flag": false,
+          "can_ship": true,
+          "shipped": false,
+          "electronic_pick_status": 0,
+          "support_no_logistics_delivery": false,
+          "after_sale_status": 1,
+          "after_sale_status_desc": "无售后",
+          "first_after_sale_status": 1,
+          "second_after_sale_status": 0,
+          "reopen_after_sale_status": 0,
+          "abnormal_list": [],
+          "child_skus": [],
+          "scskus": [
+            {
+              "sku_id": "SKU00000000000000000A1",
+              "name": "SECRET-TITLE",
+              "quantity": 1
+            }
+          ],
+          "sell_guarantee_info_list": [
+            {
+              "name": "SECRET-GUARANTEE"
+            }
+          ],
+          "delivery_time_info": {
+            "time_type": 1,
+            "value": "48"
+          }
+        },
+        {
+          "sku_id": "SKU00000000000000000A2",
+          "sku_name": "SECRET-TITLE",
+          "display_name": "SECRET-TITLE",
+          "sku_specification": "SECRET-SPEC",
+          "image": "https://secret.example/img",
+          "sku_quantity": 1,
+          "sku_raw_price": 1234,
+          "sku_sold_price": 1234,
+          "sku_changed_raw_price": 1234,
+          "sku_total_paid_amount": 1234,
+          "sku_origin_total_paid_amount": 1234,
+          "sku_total_merchant_discount": 0,
+          "sku_total_red_discount": 0,
+          "sku_tag": 0,
+          "delivery_mode": 0,
+          "composite_flag": false,
+          "can_ship": true,
+          "shipped": false,
+          "electronic_pick_status": 0,
+          "support_no_logistics_delivery": false,
+          "after_sale_status": 1,
+          "after_sale_status_desc": "无售后",
+          "first_after_sale_status": 1,
+          "second_after_sale_status": 0,
+          "reopen_after_sale_status": 0,
+          "abnormal_list": [],
+          "child_skus": [],
+          "scskus": [
+            {
+              "sku_id": "SKU00000000000000000A2",
+              "name": "SECRET-TITLE",
+              "quantity": 1
+            }
+          ],
+          "sell_guarantee_info_list": [
+            {
+              "name": "SECRET-GUARANTEE"
+            }
+          ],
+          "delivery_time_info": {
+            "time_type": 1,
+            "value": "48"
+          }
+        }
+      ],
+      "after_sale_list": [],
+      "pick_up_order_infos": [],
+      "supplement_packages": [],
+      "abnormal_list": [],
+      "user_info": {
+        "name": "SECRET-BUYER",
+        "phone": "SECRET-PHONE",
+        "address": "SECRET-ADDRESS",
+        "nick_name": "SECRET-NICK",
+        "province": "SECRET-P",
+        "city": "SECRET-C",
+        "district": "SECRET-D"
+      },
+      "user_id": "SECRET-USER",
+      "seller_id": "SECRET-SELLER",
+      "country": ""
+    }
+  }
+}

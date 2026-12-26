@@ -1,0 +1,540 @@
+{
+ "_note": "Shapes of the activityark answers the activity-enroll / activity-sign / activity-delegate commands read, from real reads of one account on 2026-10-13, with every value replaced by an invented one (ids, prices, texts). form_config is the platform's own UI schema text (a Formily table), kept as the platform sends it.",
+ "formConfig": {
+  "priceForm": {
+   "schema": {
+    "type": "object",
+    "properties": {
+     "array": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "column0": {
+         "type": "void",
+         "x-index": 0,
+         "properties": {
+          "index": {
+           "type": "void",
+           "x-component": "ArrayTable.Index"
+          }
+         },
+         "x-component": "ArrayTable.Column",
+         "x-component-props": {
+          "width": 70
+         }
+        },
+        "column1": {
+         "type": "void",
+         "x-index": 1,
+         "properties": {
+          "skuId": {
+           "type": "string",
+           "x-component": "PreviewGoods.Sku"
+          }
+         },
+         "x-component": "ArrayTable.Column",
+         "x-component-props": {
+          "title": "规格信息",
+          "minWidth": 120
+         }
+        },
+        "column2": {
+         "type": "void",
+         "x-index": 2,
+         "properties": {
+          "goodsPrice": {
+           "type": "number",
+           "x-component": "PreviewText.Currency",
+           "r-display-type": "currency"
+          }
+         },
+         "x-component": "ArrayTable.Column",
+         "x-component-props": {
+          "title": "规格价格",
+          "minWidth": 150
+         }
+        },
+        "column3": {
+         "type": "void",
+         "x-index": 3,
+         "properties": {
+          "stock": {
+           "type": "number",
+           "x-component": "PreviewText"
+          }
+         },
+         "x-component": "ArrayTable.Column",
+         "x-component-props": {
+          "title": "库存",
+          "minWidth": 150
+         }
+        },
+        "column4": {
+         "type": "void",
+         "x-index": 4,
+         "properties": {
+          "activityPrice": {
+           "type": "number",
+           "x-data": {},
+           "x-component": "InputNumber",
+           "x-decorator": "FormItem",
+           "x-validator": {
+            "maximum": 99999999,
+            "minimum": 0.01,
+            "required": true,
+            "triggerType": "onBlur",
+            "validateCurrency": true,
+            "validateEditedActivityPrice": true,
+            "validateCreatedActivityPrice": true,
+            "validateCreatedActivityPriceForDeposit": true,
+            "validateCreatedActivityPriceByActivityValidatePrice": true
+           },
+           "r-display-type": "currency",
+           "x-component-props": {
+            "max": 9007199254740991,
+            "min": -9007199254740991,
+            "block": true,
+            "style": {
+             "width": "150px"
+            },
+            "prefix": "降价至",
+            "minWidth": 180
+           }
+          }
+         },
+         "x-component": "ArrayTable.Column",
+         "x-component-props": {
+          "title": "提报价",
+          "asterisk": true,
+          "minWidth": 200
+         }
+        },
+        "column5": {
+         "type": "void",
+         "x-index": 6,
+         "properties": {
+          "activityValidatePrice": {
+           "type": "number",
+           "x-component": "PreviewActivityValidatePrice"
+          }
+         },
+         "x-component": "ArrayTable.Column",
+         "x-component-props": {
+          "title": "价格准入门槛"
+         }
+        },
+        "column6": {
+         "type": "void",
+         "x-index": 5,
+         "properties": {
+          "discount": {
+           "type": "number",
+           "x-data": {},
+           "x-component": "PreviewDiscount"
+          }
+         },
+         "x-component": "ArrayTable.Column",
+         "x-component-props": {
+          "title": "活动折扣",
+          "minWidth": 150
+         }
+        },
+        "operations": {
+         "type": "void",
+         "properties": {
+          "remove": {
+           "type": "void",
+           "x-component": "ArrayTable.Remove",
+           "x-component-props": {
+            "title": "删除",
+            "buttonType": "link"
+           }
+          }
+         },
+         "x-component": "ArrayTable.Column",
+         "x-component-props": {
+          "fixed": "right",
+          "title": "操作",
+          "width": 80
+         }
+        }
+       }
+      },
+      "x-component": "ArrayTable",
+      "x-decorator": "FormItem",
+      "x-component-props": {
+       "pagination": {
+        "pageSize": 10,
+        "pageSizeOptions": [
+         10,
+         20,
+         30,
+         40,
+         50
+        ]
+       },
+       "rowSelection": true
+      }
+     }
+    }
+   },
+   "extends": {
+    "primary": "sku_id",
+    "formList": [
+     {
+      "key": "sku_id",
+      "name": "规格信息",
+      "type": "STRING",
+      "required": 1,
+      "fieldPurpose": 1
+     },
+     {
+      "key": "activity_price",
+      "name": "提报价",
+      "type": "DOUBLE",
+      "required": 1,
+      "fieldPurpose": 1
+     }
+    ],
+    "formLayout": "table",
+    "originalDSL": [
+     {
+      "key": "skuId",
+      "name": "规格信息",
+      "type": "readonlyBizComponent",
+      "remark": "系统自动填充",
+      "disabled": true,
+      "isRequired": true,
+      "forbidCustom": true,
+      "forbidDelete": true,
+      "isPrimaryKey": true,
+      "defaultRequired": true,
+      "defaultPrimaryKey": true
+     },
+     {
+      "key": "goodsPrice",
+      "name": "规格价格",
+      "type": "readonlyBizComponent",
+      "remark": "系统自动填充",
+      "isRequired": true,
+      "forbidCustom": true,
+      "forbidDelete": true
+     },
+     {
+      "key": "stock",
+      "name": "库存",
+      "type": "readonlyBizComponent",
+      "remark": "系统自动填充",
+      "isRequired": true,
+      "forbidCustom": true,
+      "forbidDelete": true
+     },
+     {
+      "key": "activityPrice",
+      "name": "提报价",
+      "type": "float",
+      "remark": "",
+      "isRequired": true,
+      "forbidDelete": true,
+      "defaultRequired": true
+     },
+     {
+      "key": "activityValidatePrice",
+      "name": "价格准入门槛",
+      "type": "readonlyBizComponent",
+      "remark": "系统自动填充",
+      "isRequired": false,
+      "forbidCustom": true
+     },
+     {
+      "key": "discount",
+      "name": "活动折扣",
+      "type": "readonlyBizComponent",
+      "remark": "系统自动填充",
+      "isRequired": true,
+      "forbidCustom": true,
+      "forbidDelete": true
+     }
+    ]
+   }
+  },
+  "pickerForm": {
+   "schema": {
+    "type": "object",
+    "properties": {
+     "array": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "column0": {
+         "type": "void",
+         "x-index": 0,
+         "properties": {
+          "index": {
+           "type": "void",
+           "x-component": "ArrayTable.Index"
+          }
+         },
+         "x-component": "ArrayTable.Column",
+         "x-component-props": {
+          "width": 70
+         }
+        },
+        "column1": {
+         "type": "void",
+         "x-index": 1,
+         "properties": {
+          "skuId": {
+           "type": "string",
+           "x-component": "PreviewGoods.Sku"
+          }
+         },
+         "x-component": "ArrayTable.Column",
+         "x-component-props": {
+          "title": "规格信息",
+          "minWidth": 120
+         }
+        },
+        "column2": {
+         "type": "void",
+         "x-index": 2,
+         "properties": {
+          "goodsPrice": {
+           "type": "number",
+           "x-component": "PreviewText.Currency",
+           "r-display-type": "currency"
+          }
+         },
+         "x-component": "ArrayTable.Column",
+         "x-component-props": {
+          "title": "规格价格",
+          "minWidth": 150
+         }
+        },
+        "column3": {
+         "type": "void",
+         "x-index": 3,
+         "properties": {
+          "stock": {
+           "type": "number",
+           "x-component": "PreviewText"
+          }
+         },
+         "x-component": "ArrayTable.Column",
+         "x-component-props": {
+          "title": "库存",
+          "minWidth": 150
+         }
+        },
+        "operations": {
+         "type": "void",
+         "properties": {
+          "remove": {
+           "type": "void",
+           "x-component": "ArrayTable.Remove",
+           "x-component-props": {
+            "title": "删除",
+            "buttonType": "link"
+           }
+          }
+         },
+         "x-component": "ArrayTable.Column",
+         "x-component-props": {
+          "fixed": "right",
+          "title": "操作",
+          "width": 80
+         }
+        }
+       }
+      },
+      "x-component": "ArrayTable",
+      "x-decorator": "FormItem",
+      "x-component-props": {
+       "pagination": {
+        "pageSize": 10,
+        "pageSizeOptions": [
+         10,
+         20,
+         30,
+         40,
+         50
+        ]
+       },
+       "rowSelection": true
+      }
+     }
+    }
+   },
+   "extends": {
+    "primary": "sku_id",
+    "formList": [
+     {
+      "key": "sku_id",
+      "name": "规格信息",
+      "type": "STRING",
+      "fieldPurpose": 1
+     }
+    ],
+    "formLayout": "table",
+    "originalDSL": [
+     {
+      "key": "skuId",
+      "name": "规格信息",
+      "type": "readonlyBizComponent",
+      "remark": "系统自动填充",
+      "disabled": true,
+      "isRequired": true,
+      "forbidCustom": true,
+      "forbidDelete": true,
+      "isPrimaryKey": true,
+      "defaultRequired": true,
+      "defaultPrimaryKey": true
+     },
+     {
+      "key": "goodsPrice",
+      "name": "规格价格",
+      "type": "readonlyBizComponent",
+      "remark": "系统自动填充",
+      "isRequired": true,
+      "forbidCustom": true,
+      "forbidDelete": true
+     },
+     {
+      "key": "stock",
+      "name": "库存",
+      "type": "readonlyBizComponent",
+      "remark": "系统自动填充",
+      "isRequired": true,
+      "forbidCustom": true,
+      "forbidDelete": true
+     }
+    ]
+   }
+  }
+ },
+ "subActivityKeys": [
+  "activity_id",
+  "activity_type",
+  "buyer_attach_info",
+  "desc",
+  "end_time",
+  "entry_end_time",
+  "entry_start_time",
+  "form_config",
+  "icon",
+  "id",
+  "introduction",
+  "item_pool_id",
+  "limit_amount",
+  "lock_stock",
+  "min_stock",
+  "mix_coupon_limit",
+  "mix_coupon_ratio",
+  "mixed_investment_last_n_day",
+  "name",
+  "only_item",
+  "promotion_group_ids",
+  "recommend_note",
+  "remainder_item_amount",
+  "require_note",
+  "require_watermark",
+  "seller_grade_contain_disuse",
+  "sku_count",
+  "start_time",
+  "target_count",
+  "target_type",
+  "up_to_standard",
+  "use_new_seller_pool"
+ ],
+ "subActivityWithProtocolExtraKeys": [
+  "protocol_info"
+ ],
+ "guarantee": {
+  "verify": false,
+  "guarantee_requirements": [
+   {
+    "value": 0,
+    "extra_info": "{\"inActivity\":false,\"price\":150}",
+    "type": 19,
+    "up_to_standard": false,
+    "red_premium": 150
+   }
+  ],
+  "guarantee_desc": "报名规则——履约项（示例文字）"
+ },
+ "protocolInfoUnsigned": {
+  "has_signed": false,
+  "protocol_info": {
+   "protocol_content": "<h1>示例协议</h1><p>示例正文</p>"
+  }
+ },
+ "poolItem": {
+  "price": "250~250",
+  "stock": 50,
+  "sign_up": false,
+  "first_category_name": "类目一",
+  "second_category_name": "类目二",
+  "can_cover": true,
+  "item_id": "item-0000000000000000000001",
+  "item_status": 1,
+  "channel": 0,
+  "extra_info_map": {}
+ },
+ "productSku": {
+  "activity_validate_price": 136,
+  "activity_validate_price_coeffient": 0.9,
+  "sign_up": false,
+  "price_type": 0,
+  "buyable": true,
+  "price": 160,
+  "activity_validate_price_type": 7,
+  "name": "规格名示例",
+  "available": true,
+  "is_channel": false,
+  "stock": 88,
+  "original_price": 0,
+  "activity_validate_price_created_time": 1790000000,
+  "sku_id": "sku-00000000000000000000001",
+  "item_id": "item-0000000000000000000001",
+  "tax_type": 0,
+  "can_cover": true
+ },
+ "registeredEmpty": {
+  "total": 0
+ },
+ "recordsEmpty": {
+  "records": [],
+  "total": 0,
+  "pageNum": 1,
+  "pageSize": 10
+ },
+ "planPoolItem": {
+  "itemId": "item-0000000000000000000001",
+  "itemName": "商品名示例",
+  "price": "250~250",
+  "stock": 50,
+  "itemStatus": 1,
+  "firstCategoryName": "类目一",
+  "secondCategoryName": "类目二",
+  "last30dMinDetailPrice": "25000",
+  "skuList": [
+   {
+    "skuId": "sku-00000000000000000000001",
+    "skuName": "规格名示例",
+    "price": "250",
+    "stock": 40,
+    "signUp": false,
+    "last30dMinDetailPrice": "250"
+   }
+  ]
+ },
+ "plan": {
+  "id": 700123,
+  "planName": "大促长周期报名（示例）",
+  "planState": 2,
+  "canEnroll": true,
+  "requireProtocol": true
+ }
+}

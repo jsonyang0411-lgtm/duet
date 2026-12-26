@@ -1,0 +1,16 @@
+{
+  "_note": "What the pickup list answered for an account with no pickup order at all (POST pickup/order/list, read only 2026-10-13): code 200, every count 0, a company table, and NO order_list key. The row shape of a pickup order has never been returned to this tool.",
+  "code": 200,
+  "success": true,
+  "msg": "ok",
+  "data": {
+    "count": 0,
+    "wait_pick_count": 0,
+    "picked_not_pay_count": 0,
+    "picked_and_paid_count": 0,
+    "cancel_count": 0,
+    "page_no": 1,
+    "page_size": 10,
+    "company_info": { "zto": "中通速递", "yuantong": "圆通速递", "shunfeng#1": "顺丰速运" }
+  }
+}

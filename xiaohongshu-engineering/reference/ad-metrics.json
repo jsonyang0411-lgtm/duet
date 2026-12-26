@@ -1,0 +1,2076 @@
+{
+ "_note": "乘风 data/report 的指标字典：页面指标列表里每个 {name, key, tips, format} 的原文，由 tools/extract-ad-metrics.mjs 从 ads-cf 的公开 bundle 抽取；只有页面文字，没有账号数据。format 的含义见 src/ad/metrics.mjs（页面的格式化函数 module 26832）。",
+ "source": {
+  "app": "ads-cf",
+  "files": [
+   "617.0f1aaaa1.js",
+   "716.a385caec.js",
+   "890.6f5a14c6.js",
+   "909.d06e7ac7.js",
+   "LAUNCHER-library-launcher.97edabab.js",
+   "bundler-runtime.628beeef.js",
+   "index.97c05c49.js"
+  ],
+  "keys": 288,
+  "entries": 298,
+  "formats": {
+   "money": 111,
+   "integer": 107,
+   "percentageRaw": 7,
+   "raw": 66,
+   "(none)": 7
+  }
+ },
+ "metrics": {
+  "acp": [
+   {
+    "name": "平均点击成本",
+    "tips": "推广消费/推广点击量",
+    "format": "money"
+   }
+  ],
+  "actionButtonClick": [
+   {
+    "name": "行动按钮点击量",
+    "tips": "不同类型创意包含的组件点击量，包含预告组件点击",
+    "format": "integer"
+   }
+  ],
+  "actionButtonCtr": [
+   {
+    "name": "行动按钮点击率",
+    "tips": "行动按钮点击量/点击量",
+    "format": "percentageRaw"
+   }
+  ],
+  "adsSellerTotalDealRoi": [
+   {
+    "name": "推广7日总支付ROI(本店铺)",
+    "tips": "推广7日总支付金额（本店铺）/电商广告总消费（本店铺）",
+    "format": "raw"
+   }
+  ],
+  "advv": [
+   {
+    "name": "预期消费",
+    "tips": "在ROI计划中，预期消费=推广获得的GMV/目标ROI；在订单量计划中，预期消费=目标订单成本*推广获得的订单量",
+    "format": "integer"
+   }
+  ],
+  "allDealOrderGmv1d": [
+   {
+    "name": "整体支付金额",
+    "tips": "用户点击推广商品或直播间后的24小时内，对小红书店铺和直播间全部商品的整体支付订单金额",
+    "format": "money"
+   }
+  ],
+  "allDealOrderGmv7d": [
+   {
+    "name": "7日整体支付金额",
+    "tips": "用户7日内点击过推广商品的笔记所产生的全店支付金额，不区分自然和付费流量",
+    "format": "money"
+   }
+  ],
+  "allDealOrderNum1d": [
+   {
+    "name": "整体支付订单量",
+    "tips": "用户点击推广商品或直播间后的24小时内，对小红书店铺和直播间全部商品的整体支付订单数量",
+    "format": "integer"
+   }
+  ],
+  "allDealOrderNum1dCost": [
+   {
+    "name": "整体支付订单成本",
+    "tips": "消费/整体支付订单量",
+    "format": "money"
+   }
+  ],
+  "allRoi1d": [
+   {
+    "name": "整体投入产出比",
+    "tips": "整体支付金额/消费",
+    "format": "raw"
+   }
+  ],
+  "billingRatio": [
+   {
+    "name": "计费比",
+    "tips": " 消费/预期消费",
+    "format": "raw"
+   }
+  ],
+  "click": [
+   {
+    "name": "点击量",
+    "tips": "当用户点击广告时触发的点击事件；视频流中，主要包含组件点击、头像点击和互动行为；信息流中，主要包含头像点击和封面点击行为；注意监测链接下发的有效触点数据内依旧包含5s播放量",
+    "format": "integer"
+   }
+  ],
+  "collect": [
+   {
+    "name": "收藏",
+    "tips": "用户点击推广后1小时内，对笔记的收藏量",
+    "format": "integer"
+   }
+  ],
+  "comment": [
+   {
+    "name": "评论",
+    "tips": "用户点击推广后1小时内，对笔记的评论量",
+    "format": "integer"
+   }
+  ],
+  "cpi": [
+   {
+    "name": "平均互动成本",
+    "tips": "消费/互动量",
+    "format": "money"
+   }
+  ],
+  "cpm": [
+   {
+    "name": "平均千次展示费用",
+    "tips": "推广消费/推广展现量*1000",
+    "format": "money"
+   },
+   {
+    "name": "平均千次\n展示费用"
+   }
+  ],
+  "ctr": [
+   {
+    "name": "点击率",
+    "tips": "推广点击量/推广展现量*100%",
+    "format": "percentageRaw"
+   }
+  ],
+  "dealOrderCvr7d": [
+   {
+    "name": "7日支付转化率",
+    "tips": "7日总支付订单量/点击量",
+    "format": "percentageRaw"
+   }
+  ],
+  "dealOrderGmv": [
+   {
+    "name": "总支付金额",
+    "tips": "用户点击推广后的转化周期内，对客户所绑定小红书店铺和直播间全部商品的支付总订单金额",
+    "format": "money"
+   }
+  ],
+  "dealOrderGmv1d": [
+   {
+    "name": "广告支付金额",
+    "tips": "用户点击广告后的24小时内，对小红书店铺和直播间全部商品的支付金额",
+    "format": "money"
+   }
+  ],
+  "dealOrderGmv7d": [
+   {
+    "name": "7日总支付金额",
+    "tips": "用户点击推广后的7日内，对客户所绑定小红书店铺和直播间全部商品的支付总订单金额。转化数据记录在计费（消耗产生）时间，例如您的广告在1月1日被点击，用户在1月3日发生了成交行为，成交数据会披露在1月1日。",
+    "format": "money"
+   }
+  ],
+  "dealOrderGmv7dByCvr": [
+   {
+    "name": "7日总支付金额(转化时间)",
+    "tips": "用户点击推广后的7日内，对客户所绑定小红书店铺和直播间全部商品的支付总订单金额。转化数据记录在转化行为发生的时间，例如您的广告在1月1日被点击，用户在1月3日发生了成交行为，成交数据会披露在1月3日。",
+    "format": "money"
+   }
+  ],
+  "dealOrderNum": [
+   {
+    "name": "总支付订单量",
+    "tips": "用户点击推广后的转化周期内，对客户所绑定小红书店铺和直播间全部商品的支付总订单数量",
+    "format": "integer"
+   }
+  ],
+  "dealOrderNum1d": [
+   {
+    "name": "广告支付订单量",
+    "tips": "用户点击广告后的24小时内，对小红书店铺和直播间全部商品的支付订单数量",
+    "format": "integer"
+   }
+  ],
+  "dealOrderNum1dCost": [
+   {
+    "name": "广告支付订单成本",
+    "tips": "消费/广告支付订单量",
+    "format": "money"
+   }
+  ],
+  "dealOrderNum7d": [
+   {
+    "name": "7日总支付订单量",
+    "tips": "用户点击推广后的7日内，对客户所绑定小红书店铺和直播间全部商品的支付总订单数量。转化数据记录在计费（消耗产生）时间，例如您的广告在1月1日被点击，用户在1月3日发生了成交行为，成交数据会披露在1月1日。",
+    "format": "integer"
+   }
+  ],
+  "dealOrderNum7dByCvr": [
+   {
+    "name": "7日总支付订单量(转化时间)",
+    "tips": "用户点击推广后的7日内，对客户所绑定小红书店铺和直播间全部商品的支付总订单数量。转化数据记录在转化行为发生的时间，例如您的广告在1月1日被点击，用户在1月3日发生了成交行为，成交数据会披露在1月3日。",
+    "format": "integer"
+   }
+  ],
+  "dealOrderNum7dCost": [
+   {
+    "name": "7日总支付订单成本",
+    "tips": "消费/7日总支付订单量",
+    "format": "money"
+   }
+  ],
+  "dealOrderNum7dCostByCvr": [
+   {
+    "name": "7日总支付订单成本(转化时间)",
+    "tips": "消费/7日总支付订单量（转化时间）",
+    "format": "money"
+   }
+  ],
+  "dealOrderRoi": [
+   {
+    "name": "总支付ROI",
+    "tips": "总支付金额/消费",
+    "format": "raw"
+   }
+  ],
+  "dealOrderRoi7d": [
+   {
+    "name": "7日总支付ROI",
+    "tips": "7日总支付金额/消耗",
+    "format": "raw"
+   }
+  ],
+  "dealOrderRoi7dByCvr": [
+   {
+    "name": "7日总支付ROI(转化时间)",
+    "tips": "7日总支付金额（转化时间）/消耗",
+    "format": "raw"
+   }
+  ],
+  "deepDealOrderNum7dCost": [
+   {
+    "name": "7日总支付订单成本",
+    "tips": "成交消费/7日总支付订单量，若需要查看包含兴趣行为消费的整体平均成本，建议分子使用总消费进行计算",
+    "format": "money"
+   }
+  ],
+  "deepDealOrderNum7dCostByCvr": [
+   {
+    "name": "7日总支付订单成本(转化时间)",
+    "tips": "成交消费/7日总支付订单量（转化时间），若需要查看包含兴趣行为消费的整体平均成本，建议分子使用总消费进行计算",
+    "format": "money"
+   }
+  ],
+  "deepDealOrderRoi": [
+   {
+    "name": "总支付ROI",
+    "tips": "总支付金额/成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepDealOrderRoi7d": [
+   {
+    "name": "7日总支付ROI",
+    "tips": "7日总支付金额/成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepDealOrderRoi7dByCvr": [
+   {
+    "name": "7日总支付ROI(转化时间)",
+    "tips": "7日总支付金额（转化时间）/成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepDirectDealOrderGmv24hRoi": [
+   {
+    "name": "1日支付ROI",
+    "tips": "1日支付金额/成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepDirectDealOrderNum24hCost": [
+   {
+    "name": "1日支付订单成本",
+    "tips": "成交消费/1日支付订单量，若需要查看包含兴趣行为消费的整体平均成本，建议分子使用总消费进行计算",
+    "format": "money"
+   }
+  ],
+  "deepFee": [
+   {
+    "name": "成交消费",
+    "tips": "计划开启兴趣行为快投后，成交部分的消费；若计划未开启兴趣行为快投，成交消费=总消费",
+    "format": "money"
+   },
+   {
+    "name": "消费",
+    "tips": "参与账户成本保障的全部计划的推广消费金额，若计划开启了兴趣行为快投，则对应计划只计算「成交消费」",
+    "format": "money"
+   }
+  ],
+  "deepLiveDirectDealOrderNum24hCost": [
+   {
+    "name": "直播间直接支付订单成本",
+    "tips": "成交消费/直播间直接支付订单量，若需要查看包含兴趣行为消费的整体平均成本，建议分子使用总消费进行计算",
+    "format": "money"
+   }
+  ],
+  "deepLiveDirectDealOrderRoi24h": [
+   {
+    "name": "直播间直接支付ROI",
+    "tips": "直播间直接支付金额/成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepLiveDirectPurchaseOrderNum24hCost": [
+   {
+    "name": "直播间直接下单订单成本",
+    "tips": "成交消费/直播间直接下单订单量，若需要查看包含兴趣行为消费的整体平均成本，建议分子使用总消费进行计算",
+    "format": "money"
+   }
+  ],
+  "deepLiveDirectPurchaseOrderRoi24h": [
+   {
+    "name": "直播间直接下单ROI",
+    "tips": "直播间直接下单金额/成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepNewAnchorLtvDealOrderRoi15d": [
+   {
+    "name": "直播间新客首购及15日复购支付ROI",
+    "tips": "直播间新客首购及15日复购支付金额/直播间新客成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用新客总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepNewAnchorLtvDealOrderRoi30d": [
+   {
+    "name": "直播间新客首购及30日复购支付ROI",
+    "tips": "直播间新客首购及30日复购支付金额/直播间新客成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用新客总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepNewAnchorLtvDealOrderRoi60d": [
+   {
+    "name": "直播间新客首购及60日复购支付ROI",
+    "tips": "直播间新客首购及60日复购支付金额/直播间新客成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用新客总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepNewAnchorLtvDealOrderRoi7d": [
+   {
+    "name": "直播间新客首购及7日复购支付ROI",
+    "tips": "直播间新客首购及7日复购支付金额/直播间新客成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用新客总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepNewSellerAuctionPrice": [
+   {
+    "name": "新客成交消费",
+    "tips": "计划开启兴趣行为快投后，成交部分的消费；若计划未开启兴趣行为快投，新客成交消费=新客总消费",
+    "format": "money"
+   }
+  ],
+  "deepNewSellerLiveRoi7d": [
+   {
+    "name": "直播间新客支付ROI",
+    "tips": "直播间新客支付金额 / 直播间新客成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用新客总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepNewSellerLtvDealOrderRoi15d": [
+   {
+    "name": "店铺新客首购及15日复购支付ROI",
+    "tips": "店铺新客首购及15日复购支付金额 /店铺新客成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用新客总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepNewSellerLtvDealOrderRoi30d": [
+   {
+    "name": "店铺新客首购及30日复购支付ROI",
+    "tips": "店铺新客首购及30日复购支付金额 /店铺新客成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用新客总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepNewSellerLtvDealOrderRoi60d": [
+   {
+    "name": "店铺新客首购及60日复购支付ROI",
+    "tips": "店铺新客首购及60日复购支付金额 /店铺新客成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用新客总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepNewSellerLtvDealOrderRoi7d": [
+   {
+    "name": "店铺新客首购及7日复购支付ROI",
+    "tips": "店铺新客首购及7日复购支付金额 /店铺新客成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用新客总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepNewSellerPurchaseOrderRoi": [
+   {
+    "name": "店铺新客下单ROI",
+    "tips": "店铺新客下单金额/店铺新客成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用新客总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepNewSellerRoi7d": [
+   {
+    "name": "店铺新客支付ROI",
+    "tips": "店铺新客支付金额 / 店铺新客成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用新客总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepSalesDirectDealOrderGmv24hRoi": [
+   {
+    "name": "商品1日支付ROI",
+    "tips": "商品直接支付金额/成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepSalesDirectDealOrderNum24hCost": [
+   {
+    "name": "商品1日支付订单成本",
+    "tips": "成交消费/商品直接支付订单量，若需要查看包含兴趣行为消费的整体平均成本，建议分子使用总消费进行计算",
+    "format": "money"
+   }
+  ],
+  "deepSalesDirectPurchaseOrderGmv24hRoi": [
+   {
+    "name": "商品1日下单ROI",
+    "tips": "商品直接下单金额/成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepSalesDirectPurchaseOrderNum24hCost": [
+   {
+    "name": "商品1日下单订单成本",
+    "tips": "成交消费/商品直接下单订单量，若需要查看包含兴趣行为消费的整体平均成本，建议分子使用总消费进行计算",
+    "format": "money"
+   }
+  ],
+  "deepTotalOrderNum7dCost": [
+   {
+    "name": "7日总下单订单成本",
+    "tips": "成交消费/7日总下单订单量，若需要查看包含兴趣行为消费的整体平均成本，建议分子使用总消费进行计算",
+    "format": "money"
+   }
+  ],
+  "deepTotalOrderNum7dCostByCvr": [
+   {
+    "name": "7日总下单订单成本(转化时间)",
+    "tips": "成交消费/7日总下单订单量（转化时间），若需要查看包含兴趣行为消费的整体平均成本，建议分子使用总消费进行计算",
+    "format": "money"
+   }
+  ],
+  "deepTotalOrderRoi": [
+   {
+    "name": "总下单ROI",
+    "tips": "总下单金额/成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepTotalOrderRoi7d": [
+   {
+    "name": "7日总下单ROI",
+    "tips": "7日总下单金额/成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "deepTotalOrderRoi7dByCvr": [
+   {
+    "name": "7日总下单ROI(转化时间)",
+    "tips": "7日总下单金额（转化时间）/成交消费，若需要查看包含兴趣行为消费的整体ROI，建议分母使用总消费进行计算",
+    "format": "raw"
+   }
+  ],
+  "diffSpuDealOrderGmv": [
+   {
+    "name": "非同商品支付金额",
+    "tips": "用户点击推广后的转化周期内，对客户投放商品同店铺下其他商品的支付总订单金额",
+    "format": "money"
+   }
+  ],
+  "diffSpuDealOrderNum": [
+   {
+    "name": "非同商品支付订单量",
+    "tips": "用户点击推广后的转化周期内，对客户投放商品同店铺下其他商品的支付总订单数量",
+    "format": "integer"
+   }
+  ],
+  "diffSpuTotalOrderGmv": [
+   {
+    "name": "非同商品下单金额",
+    "tips": "用户点击推广后的转化周期内，对客户投放商品同店铺下其他商品的下单总订单金额",
+    "format": "money"
+   }
+  ],
+  "diffSpuTotalOrderNum": [
+   {
+    "name": "非同商品下单订单量",
+    "tips": "用户点击推广后的转化周期内，对客户投放商品同店铺下其他商品的下单总订单数量",
+    "format": "integer"
+   }
+  ],
+  "directDealOrderGmv24h": [
+   {
+    "name": "1日支付金额",
+    "tips": "用户点击推广后的1日内，商品直接支付金额+直播间直接支付金额",
+    "format": "money"
+   }
+  ],
+  "directDealOrderGmv24hRoi": [
+   {
+    "name": "1日支付ROI",
+    "tips": "1日支付金额/推广消费",
+    "format": "raw"
+   }
+  ],
+  "directDealOrderNum24h": [
+   {
+    "name": "1日支付订单量",
+    "tips": "用户点击推广后的1日内，商品直接支付订单量+直播间直接支付订单量",
+    "format": "integer"
+   }
+  ],
+  "directDealOrderNum24hCost": [
+   {
+    "name": "1日支付订单成本",
+    "tips": "推广消费/1日支付订单量",
+    "format": "money"
+   }
+  ],
+  "fee": [
+   {
+    "name": "消费",
+    "tips": "推广消费金额",
+    "format": "money"
+   },
+   {
+    "name": "总消费",
+    "tips": "计划的全部推广消费金额，若计划开启了兴趣行为快投，总消费等于成交消费+兴趣行为消费；若计划未开启兴趣行为快投，则总消费维持原口径不变",
+    "format": "money"
+   },
+   {
+    "name": "消耗"
+   }
+  ],
+  "follow": [
+   {
+    "name": "关注",
+    "tips": "用户点击推广后1小时内，对笔记作者的关注量",
+    "format": "integer"
+   }
+  ],
+  "goodSalesSellerFee": [
+   {
+    "name": "商销总消费(本店铺)",
+    "tips": "统计时间范围内，全店铺商品推广总消费金额，不包含非本店铺&K直播间消费",
+    "format": "money"
+   }
+  ],
+  "goodsAddCartNum": [
+   {
+    "name": "7日总商品加购量",
+    "tips": "用户点击推广后的7日内，对客户所绑定小红书店铺全部商品加入购物车的总次数",
+    "format": "integer"
+   }
+  ],
+  "goodsAddCartNumCost": [
+   {
+    "name": "7日总商品加购成本",
+    "tips": "推广消费/商品加购量",
+    "format": "money"
+   }
+  ],
+  "goodsViewNum": [
+   {
+    "name": "7日总商品访客量",
+    "tips": "用户点击推广后的7日内，对客户所绑定小红书店铺首页或商品详情页的访问总人数",
+    "format": "integer"
+   }
+  ],
+  "goodsViewNumCost": [
+   {
+    "name": "7日总商品访客成本",
+    "tips": "推广消费/商品访客量",
+    "format": "money"
+   }
+  ],
+  "impNum": [
+   {
+    "name": "曝光"
+   }
+  ],
+  "impression": [
+   {
+    "name": "展现量",
+    "tips": "推广展现量",
+    "format": "integer"
+   }
+  ],
+  "interaction": [
+   {
+    "name": "互动量",
+    "tips": "点赞、收藏、关注、评论、分享5个互动行为指标之和",
+    "format": "integer"
+   }
+  ],
+  "like": [
+   {
+    "name": "点赞",
+    "tips": "用户点击推广后1小时内，对笔记的点赞量",
+    "format": "integer"
+   }
+  ],
+  "live30sWatchCnt": [
+   {
+    "name": "直播间30秒观看次数",
+    "tips": "用户点击推广后24小时内，进入直播间后停留时长大于等于30秒的总次数",
+    "format": "integer"
+   }
+  ],
+  "live30sWatchCntCost": [
+   {
+    "name": "直播间30秒观看成本",
+    "tips": "推广消费/直播间30秒观看次数",
+    "format": "money"
+   }
+  ],
+  "live5sWatchCnt": [
+   {
+    "name": "直播间5秒观看次数",
+    "tips": "用户点击推广后24小时内，进入直播间后停留时长大于等于5秒的总次数",
+    "format": "integer"
+   }
+  ],
+  "live5sWatchCntCost": [
+   {
+    "name": "直播间5秒观看成本",
+    "tips": "推广消费/直播间有效5秒观看次数",
+    "format": "money"
+   }
+  ],
+  "liveCmtCnt": [
+   {
+    "name": "直播间评论次数",
+    "tips": "用户点击推广后24小时内，进入直播间后在直播间内评论的总次数",
+    "format": "integer"
+   }
+  ],
+  "liveDirectDealOrderCost24h": [
+   {
+    "name": "直播间直接\n支付订单成本"
+   }
+  ],
+  "liveDirectDealOrderGmv": [
+   {
+    "name": "直接支付订单金额",
+    "tips": "用户点击推广后的24小时内，对客户所绑定的直播间全部商品的支付总订单金额",
+    "format": "money"
+   }
+  ],
+  "liveDirectDealOrderGmv24h": [
+   {
+    "name": "直播间直接支付金额",
+    "tips": "用户点击直播中推广后的24小时内或点击预约推广后的7天内，对客户所绑定的直播间或主播全部商品的支付总订单金额",
+    "format": "money"
+   }
+  ],
+  "liveDirectDealOrderNum": [
+   {
+    "name": "直接支付订单量",
+    "tips": "用户点击推广后的24小时内，对客户所绑定的直播间全部商品的支付总订单数量",
+    "format": "integer"
+   }
+  ],
+  "liveDirectDealOrderNum24h": [
+   {
+    "name": "直播间直接支付订单量",
+    "tips": "用户点击直播中推广后的24小时内或点击预约推广后的7天内，对客户所绑定的直播间或主播全部商品的支付总订单数",
+    "format": "integer"
+   }
+  ],
+  "liveDirectDealOrderNum24hCost": [
+   {
+    "name": "直播间直接支付订单成本",
+    "tips": "推广消费/直播间直接支付订单量",
+    "format": "money"
+   }
+  ],
+  "liveDirectDealOrderRoi": [
+   {
+    "name": "直接支付ROI",
+    "tips": "直播间直接支付金额/推广消费",
+    "format": "raw"
+   }
+  ],
+  "liveDirectDealOrderRoi24h": [
+   {
+    "name": "直播间直接支付ROI",
+    "tips": "直播间直接支付金额/推广消费",
+    "format": "raw"
+   },
+   {
+    "name": "直播间直接\n支付 ROI"
+   }
+  ],
+  "liveDirectGoodsAddCartNum24h": [
+   {
+    "name": "直播间直接商品加购量",
+    "tips": "用户点击推广24小时内，对客户所绑定直播间内商品加入购物车的总次数",
+    "format": "integer"
+   }
+  ],
+  "liveDirectGoodsAddCartNum24hCost": [
+   {
+    "name": "直播间直接商品加购成本",
+    "tips": "推广消费/直播间商品加购量",
+    "format": "money"
+   }
+  ],
+  "liveDirectGoodsViewNum24h": [
+   {
+    "name": "直播间直接商品访客量",
+    "tips": "用户点击推广24小时内，对客户所绑定直播间内商品详情页的访问总次数",
+    "format": "integer"
+   }
+  ],
+  "liveDirectGoodsViewNum24hCost": [
+   {
+    "name": "直播间直接商品访客成本",
+    "tips": "推广消费/直播间商品访客量",
+    "format": "money"
+   }
+  ],
+  "liveDirectNetDealOrderGmv24h": [
+   {
+    "name": "直播间直接净支付金额",
+    "tips": "用户点击推广后24h内，在推广绑定的直播间/主播全部商品的净支付订单金额（净支付订单指剔除支付成功后1h内秒款的订单）",
+    "format": "money"
+   }
+  ],
+  "liveDirectNetDealOrderNum24h": [
+   {
+    "name": "直播间直接净支付订单量",
+    "tips": "用户点击推广后24h内，在推广绑定的直播间/主播全部商品的净支付订单数量（净支付订单指剔除支付成功后1h内秒款的订单）",
+    "format": "integer"
+   }
+  ],
+  "liveDirectNetDealOrderNum24hCost": [
+   {
+    "name": "直播间直接净支付订单成本",
+    "tips": "推广消费/直播间直接净支付订单量（净支付订单指剔除支付成功后1h内秒款的订单）",
+    "format": "money"
+   }
+  ],
+  "liveDirectNetDealOrderRoi24h": [
+   {
+    "name": "直播间直接净支付ROI",
+    "tips": "直播间直接净支付金额/推广消费（净支付订单指剔除支付成功后1h内秒款的订单）",
+    "format": "raw"
+   }
+  ],
+  "liveDirectPurchaseOrderGmv": [
+   {
+    "name": "直接下单金额",
+    "tips": "用户点击推广后的24小时内，对客户所绑定的直播间全部商品的下单总订单金额",
+    "format": "money"
+   }
+  ],
+  "liveDirectPurchaseOrderGmv24h": [
+   {
+    "name": "直播间直接下单金额",
+    "tips": "用户点击直播中推广后的24小时内或点击预约推广后的7天内，对客户所绑定的直播间或主播全部商品的下单总订单金额",
+    "format": "money"
+   }
+  ],
+  "liveDirectPurchaseOrderNum": [
+   {
+    "name": "直接下单量",
+    "tips": "用户点击推广后的24小时内，对客户所绑定的直播间全部商品的下单总订单数量",
+    "format": "integer"
+   }
+  ],
+  "liveDirectPurchaseOrderNum24h": [
+   {
+    "name": "直播间直接下单订单量",
+    "tips": "用户点击直播中推广后的24小时内或点击预约推广后的7天内，对客户所绑定的直播间或主播全部商品的下单总订单数",
+    "format": "integer"
+   }
+  ],
+  "liveDirectPurchaseOrderNum24hCost": [
+   {
+    "name": "直播间直接下单订单成本",
+    "tips": "推广消费/直播间直接下单订单量",
+    "format": "money"
+   }
+  ],
+  "liveDirectPurchaseOrderRoi": [
+   {
+    "name": "直接下单ROI",
+    "tips": "直播间直接下单金额/推广消费",
+    "format": "raw"
+   }
+  ],
+  "liveDirectPurchaseOrderRoi24h": [
+   {
+    "name": "直播间直接下单ROI",
+    "tips": "直播间直接下单金额/推广消费",
+    "format": "raw"
+   }
+  ],
+  "liveFollowCnt": [
+   {
+    "name": "直播间新增粉丝量",
+    "tips": "用户点击推广后24小时内，进入直播间后在直播间内关注主播的总次数",
+    "format": "integer"
+   }
+  ],
+  "liveGoodsPurchaseAdditionCostV2": [
+   {
+    "name": "平均商品加购成本",
+    "tips": "商品加购消费/商品加购量",
+    "format": "money"
+   }
+  ],
+  "liveGoodsPurchaseAdditionFee": [
+   {
+    "name": "商品加购消费",
+    "tips": "兴趣行为快投开启后，商品加购行为的消费",
+    "format": "money"
+   }
+  ],
+  "liveGoodsPurchaseAdditionNumV2": [
+   {
+    "name": "商品加购量",
+    "tips": "计划开启商品加购行为快投后，用户在点击推广后的24小时内，对店铺内全部商品的加购次数总和（若同一用户产生多个行为，均计数不去重）",
+    "format": "integer"
+   }
+  ],
+  "liveNewCustomerSubscribeCnt": [
+   {
+    "name": "直播间新客预约人次",
+    "tips": "点击推广后24h内通过广告完成首购的直播间新客（推广直播间近180天未购人群），当中点击预告组件完成直播预约的次数",
+    "format": "integer"
+   }
+  ],
+  "livePrivateDomainInteractionCostV2": [
+   {
+    "name": "平均私域互动成本",
+    "tips": "私域互动消费/私域互动量",
+    "format": "money"
+   }
+  ],
+  "livePrivateDomainInteractionFee": [
+   {
+    "name": "私域互动消费",
+    "tips": "兴趣行为快投开启后，私域互动行为的消费",
+    "format": "money"
+   }
+  ],
+  "livePrivateDomainInteractionNumV2": [
+   {
+    "name": "私域互动量",
+    "tips": "计划开启私域互动行为快投后，用户在点击推广后的24小时内，对主播发起的关注、加入粉丝团的次数总和（若同一用户产生多个行为，均计数不去重）",
+    "format": "integer"
+   }
+  ],
+  "livePurchaseDemandCostV2": [
+   {
+    "name": "平均直播间求购成本",
+    "tips": "直播间求购消费/直播间求购量",
+    "format": "money"
+   }
+  ],
+  "livePurchaseDemandFee": [
+   {
+    "name": "直播间求购消费",
+    "tips": "兴趣行为快投开启后，直播间求购行为的消费",
+    "format": "money"
+   }
+  ],
+  "livePurchaseDemandNumV2": [
+   {
+    "name": "直播间求购量",
+    "tips": "计划开启直播间求购行为快投后，用户在点击推广后的24小时内，在直播间内评论、分享、点击购物袋的次数总和（若同一用户产生多个行为，均计数不去重）",
+    "format": "integer"
+   }
+  ],
+  "liveR1AllDealOrderGmv1d": [
+   {
+    "name": "整体支付金额",
+    "tips": "用户点击推广商品或直播间后的24小时内，对小红书店铺和直播间全部商品的整体支付订单金额。按照商品或直播间粒度统计，不支持拆分计划和创意查看、不支持营销场景等条件筛选",
+    "format": "money"
+   }
+  ],
+  "liveR1AllDealOrderGmv1dRoi": [
+   {
+    "name": "整体投入产出比",
+    "tips": "整体支付金额 / 商品推广或直播推广整体消耗。按照商品或直播间粒度统计，不支持拆分计划和创意查看、不支持营销场景等条件筛选",
+    "format": "raw"
+   }
+  ],
+  "liveSellerFee": [
+   {
+    "name": "直播总消费(本店铺)",
+    "tips": "统计时间范围内，全店铺直播推广总消费金额，不包含非本店铺&K直播间消费，不包含投放直播预约的消费",
+    "format": "money"
+   }
+  ],
+  "liveSubscribeCnt": [
+   {
+    "name": "直播预约人次",
+    "tips": "点击预告组件完成直播预约的次数",
+    "format": "integer"
+   }
+  ],
+  "liveSubscribeCntCost": [
+   {
+    "name": "直播预约成本",
+    "tips": "推广消费/直播预约次数",
+    "format": "money"
+   }
+  ],
+  "liveWatchCnt": [
+   {
+    "name": "直播间观看次数",
+    "tips": "用户点击推广后24小时内，进入直播间的总次数",
+    "format": "integer"
+   }
+  ],
+  "liveWatchCntCost": [
+   {
+    "name": "直播间观看成本",
+    "tips": "推广消费/直播间观看次数",
+    "format": "money"
+   }
+  ],
+  "liveWatchDurationAvg": [
+   {
+    "name": "直播间平均停留时长",
+    "tips": "进入直播间后的总观看时长（单位：分钟）/直播间观看次数",
+    "format": "raw"
+   }
+  ],
+  "newAnchorLtvDealOrderGmv15d": [
+   {
+    "name": "直播间新客首购及15日复购支付金额",
+    "tips": "推广所带来的直播间新客首购支付金额，以及在后续15个自然日内在广告主绑定开播账号下累计产生的所有支付订单金额，包含自然订单和广告订单。",
+    "format": "money"
+   }
+  ],
+  "newAnchorLtvDealOrderGmv30d": [
+   {
+    "name": "直播间新客首购及30日复购支付金额",
+    "tips": "推广所带来的直播间新客首购支付金额，以及在后续30个自然日内在广告主绑定开播账号下累计产生的所有支付订单金额，包含自然订单和广告订单。",
+    "format": "money"
+   }
+  ],
+  "newAnchorLtvDealOrderGmv60d": [
+   {
+    "name": "直播间新客首购及60日复购支付金额",
+    "tips": "推广所带来的直播间新客首购支付金额，以及在后续60个自然日内在广告主绑定开播账号下累计产生的所有支付订单金额，包含自然订单和广告订单。",
+    "format": "money"
+   }
+  ],
+  "newAnchorLtvDealOrderGmv7d": [
+   {
+    "name": "直播间新客首购及7日复购支付金额",
+    "tips": "推广所带来的直播间新客首购支付金额，以及在后续7个自然日内在广告主绑定开播账号下累计产生的所有支付订单金额，包含自然订单和广告订单。",
+    "format": "money"
+   }
+  ],
+  "newAnchorLtvDealOrderNum15d": [
+   {
+    "name": "直播间新客首购及15日复购支付订单量",
+    "tips": "推广所带来的直播间新客首购支付订单量，以及在后续15个自然日内在广告主绑定开播账号下累计产生的所有支付订单量，包含自然订单和广告订单。",
+    "format": "integer"
+   }
+  ],
+  "newAnchorLtvDealOrderNum30d": [
+   {
+    "name": "直播间新客首购及30日复购支付订单量",
+    "tips": "推广所带来的直播间新客首购支付订单量，以及在后续30个自然日内在广告主绑定开播账号下累计产生的所有支付订单量，包含自然订单和广告订单。",
+    "format": "integer"
+   }
+  ],
+  "newAnchorLtvDealOrderNum60d": [
+   {
+    "name": "直播间新客首购及60日复购支付订单量",
+    "tips": "推广所带来的直播间新客首购支付订单量，以及在后续60个自然日内在广告主绑定开播账号下累计产生的所有支付订单量，包含自然订单和广告订单。",
+    "format": "integer"
+   }
+  ],
+  "newAnchorLtvDealOrderNum7d": [
+   {
+    "name": "直播间新客首购及7日复购支付订单量",
+    "tips": "推广所带来的直播间新客首购支付订单量，以及在后续7个自然日内在广告主绑定开播账号下累计产生的所有支付订单量，包含自然订单和广告订单。",
+    "format": "integer"
+   }
+  ],
+  "newAnchorLtvDealOrderRoi15d": [
+   {
+    "name": "直播间新客首购及15日复购支付ROI",
+    "tips": "直播间新客首购及15日复购支付金额/直播间新客消费",
+    "format": "raw"
+   }
+  ],
+  "newAnchorLtvDealOrderRoi30d": [
+   {
+    "name": "直播间新客首购及30日复购支付ROI",
+    "tips": "直播间新客首购及30日复购支付金额/直播间新客消费",
+    "format": "raw"
+   }
+  ],
+  "newAnchorLtvDealOrderRoi60d": [
+   {
+    "name": "直播间新客首购及60日复购支付ROI",
+    "tips": "直播间新客首购及60日复购支付金额/直播间新客消费",
+    "format": "raw"
+   }
+  ],
+  "newAnchorLtvDealOrderRoi7d": [
+   {
+    "name": "直播间新客首购及7日复购支付ROI",
+    "tips": "直播间新客首购及7日复购支付金额/直播间新客消费",
+    "format": "raw"
+   }
+  ],
+  "newSellerAcp": [
+   {
+    "name": "新客平均点击成本",
+    "tips": "新客推广消费/新客推广点击量",
+    "format": "money"
+   }
+  ],
+  "newSellerClickNum": [
+   {
+    "name": "新客点击量",
+    "tips": "当新用户点击广告时触发的点击事件；视频流中，主要包含组件点击、头像点击和互动行为；信息流中，主要包含头像点击和封面点击行为；注意监测链接下发的有效触点数据内依旧包含5s播放量",
+    "format": "integer"
+   }
+  ],
+  "newSellerCpm": [
+   {
+    "name": "新客平均千次展示费用",
+    "tips": "新客推广消费/新客推广展现量*1000",
+    "format": "money"
+   }
+  ],
+  "newSellerCtr": [
+   {
+    "name": "新客点击率",
+    "tips": "新客推广点击量/新客推广展现量*100%",
+    "format": "percentageRaw"
+   }
+  ],
+  "newSellerDealOrderGmv": [
+   {
+    "name": "店铺新客店铺支付金额",
+    "tips": "点击推广后7/15/30日内通过广告完成首购的店铺新客（账号绑定店铺近180天未购人群），这7/15/30天内在店铺内全部商品的支付总订单金额",
+    "format": "money"
+   }
+  ],
+  "newSellerDealOrderGmv7d": [
+   {
+    "name": "店铺新客支付金额",
+    "tips": "点击推广后7日内通过广告完成首购的店铺新客（账号绑定店铺近180天未购人群），这7天内在店铺和直播间内全部商品的支付总订单金额",
+    "format": "money"
+   }
+  ],
+  "newSellerDealOrderNum": [
+   {
+    "name": "店铺新客店铺支付订单量",
+    "tips": "点击推广后7/15/30日内通过广告完成首购的店铺新客（账号绑定店铺近180天未购人群），这7/15/30天内在店铺内全部商品的支付总订单数量",
+    "format": "integer"
+   }
+  ],
+  "newSellerDealOrderNum7d": [
+   {
+    "name": "店铺新客支付订单量",
+    "tips": "点击推广后7日内通过广告完成首购的店铺新客（账号绑定店铺近180天未购人群），这7天内在店铺和直播间内全部商品的支付总订单数量",
+    "format": "integer"
+   }
+  ],
+  "newSellerDealOrderUv7d": [
+   {
+    "name": "店铺新客支付人数",
+    "tips": "点击推广后7日内通过广告完成首购的店铺新客（账号绑定店铺近180天未购人群），这7天内在店铺和直播间内全部商品的支付总人数",
+    "format": "integer"
+   }
+  ],
+  "newSellerFee": [
+   {
+    "name": "新客消费",
+    "tips": "新客推广消费金额",
+    "format": "money"
+   },
+   {
+    "name": "新客总消费",
+    "tips": "新客的全部推广消费金额，若计划开启了兴趣行为快投，总消费等于成交消费+兴趣行为消费；若计划未开启兴趣行为快投，则总消费维持原口径不变",
+    "format": "money"
+   }
+  ],
+  "newSellerGoodsViewNum": [
+   {
+    "name": "店铺新客商品访客量",
+    "tips": "点击推广后7日内通过广告完成首购的店铺新客（账号绑定店铺近180天未购人群），这7天内在店铺首页和商品详情页的访问总人数",
+    "format": "integer"
+   }
+  ],
+  "newSellerImpNum": [
+   {
+    "name": "新客展现量",
+    "tips": "新客推广展现量",
+    "format": "integer"
+   }
+  ],
+  "newSellerLiveDirectDealOrderGmv24h": [
+   {
+    "name": "直播间新客支付金额",
+    "tips": "点击推广后24h内通过广告完成首购的直播间新客（推广直播间近180天未购人群），这24h内在广告主绑定开播账号下的全部支付总订单金额",
+    "format": "money"
+   }
+  ],
+  "newSellerLiveDirectDealOrderNum24h": [
+   {
+    "name": "直播间新客支付订单数",
+    "tips": "点击推广后24h内通过广告完成首购的直播间新客（推广直播间近180天未购人群），这24h内在广告主绑定开播账号下的全部支付总订单数量",
+    "format": "integer"
+   }
+  ],
+  "newSellerLiveRoi7d": [
+   {
+    "name": "直播间新客支付ROI",
+    "tips": "直播间新客支付金额 / 直播间新客消费",
+    "format": "raw"
+   }
+  ],
+  "newSellerLtvDealOrderGmv15d": [
+   {
+    "name": "店铺新客首购及15日复购支付金额 ",
+    "tips": "推广所带来的店铺新客首购支付金额，以及在后续15个自然日内在广告主绑定店铺累计产生的所有支付订单金额，包含自然订单和广告订单。",
+    "format": "money"
+   }
+  ],
+  "newSellerLtvDealOrderGmv30d": [
+   {
+    "name": "店铺新客首购及30日复购支付金额 ",
+    "tips": "推广所带来的店铺新客首购支付金额，以及在后续30个自然日内在广告主绑定店铺累计产生的所有支付订单金额，包含自然订单和广告订单。",
+    "format": "money"
+   }
+  ],
+  "newSellerLtvDealOrderGmv60d": [
+   {
+    "name": "店铺新客首购及60日复购支付金额 ",
+    "tips": "推广所带来的店铺新客首购支付金额，以及在后续60个自然日内在广告主绑定店铺累计产生的所有支付订单金额，包含自然订单和广告订单。",
+    "format": "money"
+   }
+  ],
+  "newSellerLtvDealOrderGmv7d": [
+   {
+    "name": "店铺新客首购及7日复购支付金额 ",
+    "tips": "推广所带来的店铺新客首购支付金额，以及在后续7个自然日内在广告主绑定店铺累计产生的所有支付订单金额，包含自然订单和广告订单。",
+    "format": "money"
+   }
+  ],
+  "newSellerLtvDealOrderNum15d": [
+   {
+    "name": "店铺新客首购及15日复购支付订单量",
+    "tips": "推广所带来的店铺新客首购支付订单量，以及在后续15个自然日内在广告主绑定店铺累计产生的所有支付订单量，包含自然订单和广告订单。",
+    "format": "integer"
+   }
+  ],
+  "newSellerLtvDealOrderNum30d": [
+   {
+    "name": "店铺新客首购及30日复购支付订单量",
+    "tips": "推广所带来的店铺新客首购支付订单量，以及在后续30个自然日内在广告主绑定店铺累计产生的所有支付订单量，包含自然订单和广告订单。",
+    "format": "integer"
+   }
+  ],
+  "newSellerLtvDealOrderNum60d": [
+   {
+    "name": "店铺新客首购及60日复购支付订单量",
+    "tips": "推广所带来的店铺新客首购支付订单量，以及在后续60个自然日内在广告主绑定店铺累计产生的所有支付订单量，包含自然订单和广告订单。",
+    "format": "integer"
+   }
+  ],
+  "newSellerLtvDealOrderNum7d": [
+   {
+    "name": "店铺新客首购及7日复购支付订单量",
+    "tips": "推广所带来的店铺新客首购支付订单量，以及在后续7个自然日内在广告主绑定店铺累计产生的所有支付订单量，包含自然订单和广告订单。",
+    "format": "integer"
+   }
+  ],
+  "newSellerLtvDealOrderRoi15d": [
+   {
+    "name": "店铺新客首购及15日复购支付ROI",
+    "tips": "店铺新客首购及15日复购支付金额 /店铺新客消费",
+    "format": "raw"
+   }
+  ],
+  "newSellerLtvDealOrderRoi30d": [
+   {
+    "name": "店铺新客首购及30日复购支付ROI",
+    "tips": "店铺新客首购及30日复购支付金额 /店铺新客消费",
+    "format": "raw"
+   }
+  ],
+  "newSellerLtvDealOrderRoi60d": [
+   {
+    "name": "店铺新客首购及60日复购支付ROI",
+    "tips": "店铺新客首购及60日复购支付金额 /店铺新客消费",
+    "format": "raw"
+   }
+  ],
+  "newSellerLtvDealOrderRoi7d": [
+   {
+    "name": "店铺新客首购及7日复购支付ROI",
+    "tips": "店铺新客首购及7日复购支付金额 /店铺新客消费",
+    "format": "raw"
+   }
+  ],
+  "newSellerPurchaseOrderGmv7d": [
+   {
+    "name": "店铺新客下单金额",
+    "tips": "点击推广后7日内通过广告完成首购的店铺新客（账号绑定店铺近180天未购人群），这7天内在店铺和直播间内全部商品的下单总金额",
+    "format": "money"
+   }
+  ],
+  "newSellerPurchaseOrderNum7d": [
+   {
+    "name": "店铺新客下单订单量",
+    "tips": "点击推广后7日内通过广告完成首购的店铺新客（账号绑定店铺近180天未购人群），这7天内在店铺和直播间内全部商品的下单总订单量",
+    "format": "integer"
+   }
+  ],
+  "newSellerPurchaseOrderRoi": [
+   {
+    "name": "店铺新客下单ROI",
+    "tips": "店铺新客下单金额/广告消耗",
+    "format": "raw"
+   }
+  ],
+  "newSellerPurchaseOrderUv7d": [
+   {
+    "name": "店铺新客下单人数",
+    "tips": "点击推广后7日内通过广告完成首购的店铺新客（账号绑定店铺近180天未购人群），这7天内在店铺和直播间内全部商品的下单总人数",
+    "format": "integer"
+   }
+  ],
+  "newSellerRoi7d": [
+   {
+    "name": "店铺新客支付ROI",
+    "tips": "店铺新客支付金额 / 店铺新客消费",
+    "format": "raw"
+   }
+  ],
+  "newSellerShallowAuctionPrice": [
+   {
+    "name": "新客兴趣行为消费",
+    "tips": "计划开启兴趣行为快投后，新客兴趣行为部分的消费",
+    "format": "money"
+   }
+  ],
+  "overAllLiveDealOrderRoiFrontEndCalculation": [
+   {
+    "name": "整体支付ROI",
+    "tips": "整体支付金额/消费",
+    "format": "raw"
+   }
+  ],
+  "picSave": [
+   {
+    "name": "保存图片",
+    "tips": "用户点击推广后1小时内，保存笔记中图片的次数",
+    "format": "integer"
+   }
+  ],
+  "platformCouponTotalAmount": [
+   {
+    "name": "平台补贴金额",
+    "format": "money"
+   }
+  ],
+  "platformCouponTotalGmv": [
+   {
+    "name": "补贴撬动的全店交易额",
+    "format": "money"
+   }
+  ],
+  "purchaseOrderCost7d": [
+   {
+    "name": "7日总下\n单订单成本"
+   }
+  ],
+  "purchaseOrderRoi7d": [
+   {
+    "name": "7日总下\n单ROI"
+   }
+  ],
+  "reservePV": [
+   {
+    "name": "直播预告组件点击",
+    "tips": "广告带来的预告组件点击次数",
+    "format": "integer"
+   }
+  ],
+  "reserveTouchBuyCnt": [
+   {
+    "name": "预约触达人群直播间下单人次",
+    "tips": "点击过直播预约计划的人群开播后在直播间下单的人次",
+    "format": "integer"
+   }
+  ],
+  "reserveTouchLiveDirectDealOrderGmv": [
+   {
+    "name": "预约触达人群直播间直接支付金额",
+    "tips": "用户点击直播预约计划后，对预约计划所绑定的直播间对应主播的全部商品的支付总订单金额",
+    "format": "money"
+   }
+  ],
+  "reserveTouchLiveDirectDealOrderNum": [
+   {
+    "name": "预约触达人群直播间直接支付订单量",
+    "tips": "用户点击直播预约计划后，对预约计划所绑定的直播间对应主播的全部商品的支付总订单数",
+    "format": "integer"
+   }
+  ],
+  "reserveTouchLiveImpressionCnt": [
+   {
+    "name": "预约触达人群开播曝光人次",
+    "tips": "点击过直播预约计划的人群开播后的直播间曝光人次",
+    "format": "integer"
+   }
+  ],
+  "reserveTouchLiveViewCnt": [
+   {
+    "name": "预约触达人群开播观看人次",
+    "tips": "点击过直播预约计划的人群开播后进入直播间的人次",
+    "format": "integer"
+   }
+  ],
+  "reserveTouchLtvDealOrderGmv15d": [
+   {
+    "name": "预约触达人群15日总支付金额",
+    "tips": "用户点击直播预约计划后15日内，对预约计划所绑定的主播的全部商品的支付总订单金额",
+    "format": "money"
+   }
+  ],
+  "reserveTouchLtvDealOrderGmv7d": [
+   {
+    "name": "预约触达人群7日总支付金额",
+    "tips": "用户点击直播预约计划后7日内，对预约计划所绑定的直播间对应主播的全部商品的支付总订单金额",
+    "format": "money"
+   }
+  ],
+  "reserveTouchLtvDealOrderNum15d": [
+   {
+    "name": "预约触达人群15日总支付订单量",
+    "tips": "用户点击直播预约计划后15日内，对预约计划所绑定的主播的全部商品的支付总订单数",
+    "format": "integer"
+   }
+  ],
+  "reserveTouchLtvDealOrderNum7d": [
+   {
+    "name": "预约触达人群7日支付订单量",
+    "tips": "用户点击直播预约计划后7日内，对预约计划所绑定的直播间对应主播的全部商品的支付总订单数",
+    "format": "integer"
+   }
+  ],
+  "roi1AdsSellerTotalDealRoi": [
+   {
+    "name": "广告7日总支付ROI(本店铺)-标准投",
+    "tips": "推广7日总支付金额(本店铺)/标准投消费(本店铺)",
+    "format": "raw"
+   }
+  ],
+  "roi1SellerFee": [
+   {
+    "name": "标准投消费(本店铺)",
+    "tips": "统计时间范围内，全店铺标准投总消费金额，不包含非本店铺&K直播间消费，不包含投放直播预约的消费",
+    "format": "money"
+   }
+  ],
+  "roi2AllDealOrderGmv1d": [
+   {
+    "name": "整体支付金额-简单投",
+    "tips": "",
+    "format": "money"
+   }
+  ],
+  "roi2AllDealOrderNum1d": [
+   {
+    "name": "整体支付订单量-简单投",
+    "tips": "",
+    "format": "integer"
+   }
+  ],
+  "roi2SellerAllDealOrderGmv1d": [
+   {
+    "name": "整体支付金额(本店铺)-简单投",
+    "tips": "",
+    "format": "money"
+   }
+  ],
+  "roi2SellerAllDealOrderGmvRoi": [
+   {
+    "name": "整体投入产出比(本店铺)-简单投",
+    "tips": "整体支付金额(本店铺)-简单投 / 简单投消费(本店铺)",
+    "format": "raw"
+   }
+  ],
+  "roi2SellerAllDealOrderNum1d": [
+   {
+    "name": "整体支付订单量(本店铺)-简单投",
+    "tips": "",
+    "format": "integer"
+   }
+  ],
+  "roi2SellerFee": [
+   {
+    "name": "简单投消费(本店铺)",
+    "tips": "统计时间范围内，全店铺全站推广总消费金额，不包含非本店铺&K直播间消费，不包含投放直播预约的消费",
+    "format": "money"
+   }
+  ],
+  "salesDirectDealOrderGmv24h": [
+   {
+    "name": "商品1日支付金额",
+    "tips": "用户点击推广后的24小时内，对客户投放商品所对应店铺的支付总订单金额",
+    "format": "money"
+   }
+  ],
+  "salesDirectDealOrderGmv24hRoi": [
+   {
+    "name": "商品1日支付ROI",
+    "tips": "商品直接支付金额/推广消费",
+    "format": "raw"
+   }
+  ],
+  "salesDirectDealOrderNum24h": [
+   {
+    "name": "商品1日支付订单量",
+    "tips": "用户点击推广后的24小时内，对客户投放商品所对应店铺的支付总订单数",
+    "format": "integer"
+   }
+  ],
+  "salesDirectDealOrderNum24hCost": [
+   {
+    "name": "商品1日支付订单成本",
+    "tips": "推广消费/商品直接支付订单量",
+    "format": "money"
+   }
+  ],
+  "salesDirectPurchaseOrderGmv24h": [
+   {
+    "name": "商品1日下单金额 ",
+    "tips": "用户点击推广后的24小时内，对客户投放商品所对应店铺的下单总订单金额",
+    "format": "money"
+   }
+  ],
+  "salesDirectPurchaseOrderGmv24hRoi": [
+   {
+    "name": "商品1日下单ROI",
+    "tips": "商品直接下单金额/推广消费",
+    "format": "raw"
+   }
+  ],
+  "salesDirectPurchaseOrderNum24h": [
+   {
+    "name": "商品1日下单订单量",
+    "tips": "用户点击推广后的24小时内，对客户投放商品所对应店铺的下单总订单数",
+    "format": "integer"
+   }
+  ],
+  "salesDirectPurchaseOrderNum24hCost": [
+   {
+    "name": "商品1日下单订单成本",
+    "tips": "推广消费/商品直接下单订单量",
+    "format": "money"
+   }
+  ],
+  "sameSpuAllDealOrderGmv1d": [
+   {
+    "name": "推广商品整体支付金额",
+    "tips": "用户点击推广商品或直播间后的24小时内，对小红书店铺和直播间该商品的整体支付订单金额",
+    "format": "money"
+   }
+  ],
+  "sameSpuAllDealOrderGmv7d": [
+   {
+    "name": "推广商品7日整体支付金额",
+    "tips": "用户7日内点击过推广商品的笔记所产生该商品的支付金额，不区分自然和付费流量",
+    "format": "money"
+   }
+  ],
+  "sameSpuAllDealOrderNum1d": [
+   {
+    "name": "推广商品整体支付订单量",
+    "tips": "用户点击推广商品后的24小时内，对小红书店铺和直播间该商品的整体支付订单数量",
+    "format": "integer"
+   }
+  ],
+  "sameSpuAllDealOrderNum7d": [
+   {
+    "name": "推广商品7日整体支付订单量",
+    "tips": "用户7日内点击过推广商品的笔记所产生该商品的支付订单量，不区分自然和付费流量",
+    "format": "integer"
+   }
+  ],
+  "sameSpuDealOrderGmv": [
+   {
+    "name": "同商品支付金额",
+    "tips": "用户点击推广后的转化周期内，对客户投放商品的支付总订单金额",
+    "format": "money"
+   }
+  ],
+  "sameSpuDealOrderGmv7d": [
+   {
+    "name": "推广商品7日支付金额",
+    "tips": "用户点击推广后的7日内，推广商品的支付订单金额（该指标目前只支持商品推广）",
+    "format": "money"
+   }
+  ],
+  "sameSpuDealOrderNum": [
+   {
+    "name": "同商品支付订单量",
+    "tips": "用户点击推广后的转化周期内，对客户投放商品的支付总订单数量",
+    "format": "integer"
+   }
+  ],
+  "sameSpuDealOrderNum7d": [
+   {
+    "name": "推广商品7日支付订单量",
+    "tips": "用户点击推广后的7日内，推广商品的支付订单量（该指标目前只支持商品推广）",
+    "format": "integer"
+   }
+  ],
+  "sameSpuSalesDirectDealOrderGmv24h": [
+   {
+    "name": "推广商品1日支付金额",
+    "tips": "用户点击推广后的24小时内，推广商品的支付订单金额",
+    "format": "raw"
+   }
+  ],
+  "sameSpuSalesDirectDealOrderNum24h": [
+   {
+    "name": "推广商品1日支付订单量",
+    "tips": "用户点击推广后的24小时内，推广商品的支付订单量",
+    "format": "raw"
+   }
+  ],
+  "sameSpuTotalOrderGmv": [
+   {
+    "name": "同商品下单金额",
+    "tips": "用户点击推广后的转化周期内，对客户投放商品的下单总订单金额",
+    "format": "money"
+   }
+  ],
+  "sameSpuTotalOrderNum": [
+   {
+    "name": "同商品下单订单量",
+    "tips": "用户点击推广后的转化周期内，对客户投放商品的下单总订单数量",
+    "format": "integer"
+   }
+  ],
+  "screenshot": [
+   {
+    "name": "截图",
+    "tips": "用户点击推广后1小时内，对笔记进行截图的次数",
+    "format": "integer"
+   }
+  ],
+  "searchCmtAfterRead": [
+   {
+    "name": "搜后阅读量",
+    "tips": "点击组件后的搜索场景阅读量",
+    "format": "integer"
+   }
+  ],
+  "searchCmtAfterReadAvg": [
+   {
+    "name": "平均搜索后阅读笔记篇数",
+    "tips": "搜后阅读量/搜索组件点击量",
+    "format": "integer"
+   }
+  ],
+  "searchCmtClick": [
+   {
+    "name": "搜索组件点击量",
+    "tips": "点击推广搜索组件的次数",
+    "format": "integer"
+   }
+  ],
+  "searchCmtClickCvr": [
+   {
+    "name": "搜索组件点击转化率",
+    "tips": "搜索组件点击量/点击量",
+    "format": "percentageRaw"
+   }
+  ],
+  "searchFirstShowClickNum": [
+   {
+    "name": "首屏点击",
+    "tips": "搜索首屏点击量",
+    "format": "integer"
+   }
+  ],
+  "searchFirstShowClickRatio": [
+   {
+    "name": "首屏点击占比",
+    "tips": "搜索首屏点击量/搜索点击量",
+    "format": "raw"
+   }
+  ],
+  "searchFirstShowFee": [
+   {
+    "name": "首屏消耗",
+    "tips": "搜索首屏消耗量",
+    "format": "money"
+   }
+  ],
+  "searchFirstShowFeeRatio": [
+   {
+    "name": "首屏消耗占比",
+    "tips": "搜索首屏消耗量/搜索消耗量",
+    "format": "raw"
+   }
+  ],
+  "searchFirstShowImpNum": [
+   {
+    "name": "首屏展现",
+    "tips": "搜索首屏展现量",
+    "format": "integer"
+   }
+  ],
+  "searchFirstShowImpRatio": [
+   {
+    "name": "首屏展现占比",
+    "tips": "搜索首屏展现量/搜索展现量",
+    "format": "raw"
+   }
+  ],
+  "searchGoodsClickNum": [
+   {
+    "name": "搜索商品点击量",
+    "tips": "综合搜索页，搜索品牌相关query后，通过橱窗/直播间/笔记进入到店铺商品的点击次数",
+    "format": "integer"
+   }
+  ],
+  "searchGoodsClickUv": [
+   {
+    "name": "搜索商品点击人数",
+    "tips": "综合搜索页，搜索品牌相关query后，通过橱窗/直播间/笔记进入到店铺商品的点击人数",
+    "format": "integer"
+   }
+  ],
+  "searchGoodsImpNum": [
+   {
+    "name": "搜索商品曝光量",
+    "tips": "综合搜索页，搜索品牌相关query后，通过橱窗/直播间/笔记进入到店铺商品的曝光次数",
+    "format": "integer"
+   }
+  ],
+  "searchGoodsImpUv": [
+   {
+    "name": "搜索商品曝光人数",
+    "tips": "综合搜索页，搜索品牌相关query后，通过橱窗/直播间/笔记进入到店铺商品的曝光人数",
+    "format": "integer"
+   }
+  ],
+  "searchNum": [
+   {
+    "name": "搜索量",
+    "tips": "综合搜索页，品牌相关query搜索次数",
+    "format": "integer"
+   }
+  ],
+  "searchUv": [
+   {
+    "name": "搜索人数",
+    "tips": "综合搜索页，品牌相关query搜索人数",
+    "format": "integer"
+   }
+  ],
+  "sellerDealGmv7d": [
+   {
+    "name": "推广7日总支付金额(本店铺)",
+    "tips": "用户点击推广后的7日内，对客户所绑定小红书店铺和直播间全部商品的支付总订单金额，不包含推广非本店铺、K播带来的订单金额",
+    "format": "money"
+   },
+   {
+    "name": "广告7日总支付金额(本店铺)-标准投",
+    "tips": "用户点击推广后的7日内，对客户所绑定小红书店铺和直播间全部商品的支付总订单金额，不包含推广非本店铺、K播带来的订单金额",
+    "format": "money"
+   }
+  ],
+  "sellerDealOrderNum7d": [
+   {
+    "name": "推广7日总支付订单量(本店铺)",
+    "tips": "用户点击推广后的7日内，对客户所绑定小红书店铺和直播间全部商品的支付总订单数量，不包含推广非本店铺、K播带来的订单量",
+    "format": "integer"
+   },
+   {
+    "name": "广告7日总支付订单量(本店铺)-标准投",
+    "tips": "用户点击推广后的7日内，对客户所绑定小红书店铺和直播间全部商品的支付总订单数量，不包含推广非本店铺、K播带来的订单量",
+    "format": "integer"
+   }
+  ],
+  "sellerFee": [
+   {
+    "name": "电商推广总消费(本店铺)",
+    "tips": "统计时间范围内，全店铺总推广消费金额，不包含非本店铺&K直播间消费，不包含投放直播预约的消费",
+    "format": "money"
+   },
+   {
+    "name": "电商推广总消耗(本店铺)",
+    "tips": "统计时间范围内，全店铺包含标准投和全站推广的总消费金额，不包含非本店铺&K直播间消费，不包含投放直播预约的消费",
+    "format": "money"
+   }
+  ],
+  "shallowFee": [
+   {
+    "name": "兴趣行为消费",
+    "tips": "计划开启兴趣行为快投后，兴趣行为部分的消费",
+    "format": "money"
+   }
+  ],
+  "share": [
+   {
+    "name": "分享",
+    "tips": "用户点击推广后1小时内，对笔记进行站内或站外分享量",
+    "format": "integer"
+   }
+  ],
+  "shopHostingDirectDealOrderGmv24h": [
+   {
+    "name": "广告1日总支付金额-店铺托管",
+    "tips": "用户点击推广后的1日内，对客户所绑定小红书店铺全部商品的支付总订单金额。",
+    "format": "money"
+   }
+  ],
+  "shopHostingDirectDealOrderNum24h": [
+   {
+    "name": "广告1日总支付订单量-店铺托管",
+    "tips": "用户点击推广后的1日内，对客户所绑定小红书店铺全部商品的支付总订单数量。",
+    "format": "integer"
+   }
+  ],
+  "shopHostingSellerDirectDealOrderGmv24h": [
+   {
+    "name": "广告1日总支付金额(本店铺)-店铺托管",
+    "tips": "用户点击推广后的1日内，对客户所绑定小红书店铺全部商品的支付总订单金额。",
+    "format": "money"
+   }
+  ],
+  "shopHostingSellerDirectDealOrderGmv24hRoi": [
+   {
+    "name": "广告1日总支付ROI(本店铺)-店铺托管",
+    "tips": "用户点击推广后的1日内，对客户所绑定小红书店铺全部商品的支付总订单金额。",
+    "format": "raw"
+   }
+  ],
+  "shopHostingSellerDirectDealOrderNum24h": [
+   {
+    "name": "广告1日总支付订单量(本店铺)-店铺托管",
+    "tips": "用户点击推广后的1日内，对客户所绑定小红书店铺全部商品的支付总订单数量。",
+    "format": "integer"
+   }
+  ],
+  "shopHostingSellerFee": [
+   {
+    "name": "店铺托管消费（本店铺）",
+    "tips": "统计时间范围内，全店铺在店铺托管投放的总消费金额，不包含非本店铺&K直播间消费，不包含投放直播预约的消费",
+    "format": "money"
+   }
+  ],
+  "shopTotalDealExcludeKRoi": [
+   {
+    "name": "店铺总支付ROI(非K播)",
+    "tips": "（店铺总支付金额-K播支付金额）/电商广告总消费（本店铺）",
+    "format": "raw"
+   },
+   {
+    "name": "店铺总投入产出比(非K播)",
+    "tips": "（店铺总支付金额-K播支付金额）/电商广告总消费（本店铺）",
+    "format": "raw"
+   }
+  ],
+  "spuR1AllDealOrderGmv1d": [
+   {
+    "name": "整体支付金额",
+    "tips": "用户点击推广商品或直播间后的24小时内，对小红书店铺和直播间全部商品的整体支付订单金额。按照商品或直播间粒度统计，不支持拆分计划和创意查看、不支持营销场景等条件筛选",
+    "format": "money"
+   }
+  ],
+  "spuR1AllDealOrderGmv1dRoi": [
+   {
+    "name": "整体投入产出比",
+    "tips": "整体支付金额 / 商品推广或直播推广整体消耗。按照商品或直播间粒度统计，不支持拆分计划和创意查看、不支持营销场景等条件筛选",
+    "format": "raw"
+   }
+  ],
+  "spuR1AllDealOrderGmv7d": [
+   {
+    "name": "7日整体支付金额",
+    "tips": "用户7日内点击过推广商品的笔记所产生的全店支付金额，不区分自然和付费流量",
+    "format": "money"
+   }
+  ],
+  "spuR1AllDealOrderGmv7dRoi": [
+   {
+    "name": "7日整体投入产出比",
+    "tips": "7日整体支付金额 / 消费",
+    "format": "raw"
+   }
+  ],
+  "totalOrderGmv": [
+   {
+    "name": "总下单金额",
+    "tips": "用户点击推广后的转化周期内，对客户所绑定小红书店铺和直播间全部商品的下单总订单金额",
+    "format": "money"
+   }
+  ],
+  "totalOrderGmv7d": [
+   {
+    "name": "7日总下单金额",
+    "tips": "用户点击推广后的7日内，对客户所绑定小红书店铺和直播间全部商品的下单总订单金额。转化数据记录在计费（消耗产生）时间，例如您的广告在1月1日被点击，用户在1月3日发生了下单行为，下单数据会披露在1月1日。",
+    "format": "money"
+   }
+  ],
+  "totalOrderGmv7dByCvr": [
+   {
+    "name": "7日总下单金额(转化时间)",
+    "tips": "用户点击推广后的7日内，对客户所绑定小红书店铺和直播间全部商品的下单总订单金额。转化数据记录在转化行为发生的时间，例如您的广告在1月1日被点击，用户在1月3日发生了下单行为，下单数据会披露在1月3日。",
+    "format": "money"
+   }
+  ],
+  "totalOrderNum": [
+   {
+    "name": "总下单订单量",
+    "tips": "用户点击推广后的转化周期内，对客户所绑定小红书店铺和直播间全部商品的下单总订单数量",
+    "format": "integer"
+   }
+  ],
+  "totalOrderNum7d": [
+   {
+    "name": "7日总下单订单量",
+    "tips": "用户点击推广后的7日内，对客户所绑定小红书店铺和直播间全部商品的下单总订单数量。转化数据记录在计费（消耗产生）时间，例如您的广告在1月1日被点击，用户在1月3日发生了下单行为，下单数据会披露在1月1日。",
+    "format": "integer"
+   }
+  ],
+  "totalOrderNum7dByCvr": [
+   {
+    "name": "7日总下单订单量(转化时间)",
+    "tips": "用户点击推广后的7日内，对客户所绑定小红书店铺和直播间全部商品的下单总订单数量。转化数据记录在转化行为发生的时间，例如您的广告在1月1日被点击，用户在1月3日发生了下单行为，下单数据会披露在1月3日。",
+    "format": "integer"
+   }
+  ],
+  "totalOrderNum7dCost": [
+   {
+    "name": "7日总下单订单成本",
+    "tips": "消耗/7日总下单订单量",
+    "format": "money"
+   }
+  ],
+  "totalOrderNum7dCostByCvr": [
+   {
+    "name": "7日总下单订单成本(转化时间)",
+    "tips": "消耗/7日总下单订单量（转化时间）",
+    "format": "money"
+   }
+  ],
+  "totalOrderRoi": [
+   {
+    "name": "总下单ROI",
+    "tips": "总下单金额/消费",
+    "format": "raw"
+   }
+  ],
+  "totalOrderRoi7d": [
+   {
+    "name": "7日总下单ROI",
+    "tips": "7日总下单金额/消耗",
+    "format": "raw"
+   }
+  ],
+  "totalOrderRoi7dByCvr": [
+   {
+    "name": "7日总下单ROI(转化时间)",
+    "tips": "7日总下单金额（转化时间）/消耗",
+    "format": "raw"
+   }
+  ],
+  "trdDealOrderGmv": [
+   {
+    "name": "支付订单金额",
+    "tips": "综合搜索页，搜索品牌相关query后，通过橱窗进入到店铺商品，产生的支付订单金额，未剔除成功退款订单",
+    "format": "money"
+   }
+  ],
+  "trdDealOrderNum": [
+   {
+    "name": "支付订单量",
+    "tips": "综合搜索页，搜索品牌相关query后，通过橱窗进入到店铺商品，产生的支付订单量，未剔除成功退款订单",
+    "format": "integer"
+   }
+  ],
+  "trdKDealGmv": [
+   {
+    "name": "K播支付金额",
+    "tips": "统计时间范围内，通过买手直播间支付的店铺全部商品的总订单金额，K不包含店铺主理人、主副企业等身份",
+    "format": "money"
+   }
+  ],
+  "trdKDealOrderNum": [
+   {
+    "name": "K播支付订单量",
+    "tips": "统计时间范围内，通过K直播间支付的店铺全部商品的总订单数量，K不包含店铺主理人、主副企业等身份",
+    "format": "integer"
+   }
+  ],
+  "trdSellerDealGmv": [
+   {
+    "name": "店铺总支付金额",
+    "tips": "统计时间范围内，对客户所绑定小红书店铺全部商品的支付总订单金额",
+    "format": "money"
+   }
+  ],
+  "trdSellerDealGmvExcludeK": [
+   {
+    "name": "店铺总支付金额(非K播)",
+    "tips": "店铺总支付金额-K播总支付金额",
+    "format": "money"
+   }
+  ],
+  "trdSellerDealOrderNum": [
+   {
+    "name": "店铺总支付订单量",
+    "tips": "统计时间范围内，对客户所绑定小红书店铺全部商品的支付总订单数量",
+    "format": "integer"
+   }
+  ],
+  "trdSellerDealOrderNumExcludeK": [
+   {
+    "name": "店铺总支付订单量(非K播)",
+    "tips": "店铺总支付订单量-K播支付订单量",
+    "format": "integer"
+   }
+  ],
+  "videoPlay5sCnt": [
+   {
+    "name": "视频5s播放量",
+    "tips": "推广视频播放超过5秒次数",
+    "format": "integer"
+   }
+  ],
+  "videoPlay5sRate": [
+   {
+    "name": "5s完播率",
+    "tips": "推广视频播放超过5秒次数/推广视频播放次数*100%，建议优化至50%以上",
+    "format": "percentageRaw"
+   }
+  ],
+  "videoPlayCnt": [
+   {
+    "name": "视频播放量",
+    "tips": "推广视频播放次数",
+    "format": "integer"
+   }
+  ],
+  "windowNonRtbClickNum": [
+   {
+    "name": "搜索橱窗点击次数",
+    "tips": "账号绑定的店铺橱窗点击次数",
+    "format": "integer"
+   }
+  ],
+  "windowNonRtbClickRate": [
+   {
+    "name": "搜索橱窗点击率",
+    "tips": "账号绑定的店铺橱窗点击次数 / 账号绑定的店铺橱窗曝光次数",
+    "format": "percentageRaw"
+   }
+  ],
+  "windowNonRtbClickUv": [
+   {
+    "name": "搜索橱窗点击人数",
+    "tips": "账号绑定的店铺橱窗点击人数",
+    "format": "integer"
+   }
+  ],
+  "windowNonRtbDealOrderGmv": [
+   {
+    "name": "支付订单金额",
+    "tips": "综合搜索页，搜索品牌相关query后，通过橱窗进入到店铺商品，产生的支付订单金额，未剔除成功退款订单",
+    "format": "integer"
+   }
+  ],
+  "windowNonRtbDealOrderNum": [
+   {
+    "name": "支付订单量",
+    "tips": "综合搜索页，搜索品牌相关query后，通过橱窗进入到店铺商品，产生的支付订单量，未剔除成功退款订单",
+    "format": "integer"
+   }
+  ],
+  "windowNonRtbFee": [
+   {
+    "name": "消耗",
+    "tips": "",
+    "format": "integer"
+   }
+  ],
+  "windowNonRtbGoodsClickNum": [
+   {
+    "name": "搜索商品点击量",
+    "tips": "综合搜索页，搜索品牌相关query后，通过橱窗进入到店铺商品的点击次数",
+    "format": "integer"
+   }
+  ],
+  "windowNonRtbGoodsClickUv": [
+   {
+    "name": "搜索商品点击人数",
+    "tips": "综合搜索页，搜索品牌相关query后，通过橱窗进入到店铺商品的点击人数",
+    "format": "integer"
+   }
+  ],
+  "windowNonRtbGoodsImpNum": [
+   {
+    "name": "搜索商品曝光量",
+    "tips": "综合搜索页，搜索品牌相关query后，通过橱窗进入到店铺商品的曝光次数",
+    "format": "integer"
+   }
+  ],
+  "windowNonRtbGoodsImpUv": [
+   {
+    "name": "搜索商品曝光人数",
+    "tips": "综合搜索页，搜索品牌相关query后，通过橱窗进入到店铺商品的曝光人数",
+    "format": "integer"
+   }
+  ],
+  "windowNonRtbImpNum": [
+   {
+    "name": "搜索橱窗曝光次数",
+    "tips": "账号绑定的店铺橱窗曝光次数",
+    "format": "integer"
+   }
+  ],
+  "windowNonRtbImpUv": [
+   {
+    "name": "搜索橱窗曝光人数",
+    "tips": "账号绑定的店铺橱窗曝光人数",
+    "format": "integer"
+   }
+  ],
+  "windowNonRtbRoi": [
+   {
+    "name": "ROI",
+    "tips": "",
+    "format": "raw"
+   }
+  ]
+ }
+}

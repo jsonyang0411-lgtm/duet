@@ -1,0 +1,11 @@
+{
+  "_note": "The shape of the carrier list the 修改运单 select is built from (POST package/logistics/companies, read only 2026-10-13): data is a plain list of {code, name}, codes unique and lower-case; there is no `selfdelivery`. Three entries of the 101 the account is offered.",
+  "code": 0,
+  "success": true,
+  "msg": "ok",
+  "data": [
+    { "code": "zto", "name": "中通速递" },
+    { "code": "yuantong", "name": "圆通速递" },
+    { "code": "shunfeng", "name": "顺丰速运" }
+  ]
+}

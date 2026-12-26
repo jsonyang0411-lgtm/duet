@@ -1,0 +1,2625 @@
+[
+ {
+  "page": "/app-datacenter/after-sale",
+  "query": {
+   "type": "afterSaleOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "afterSaleOverall",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     },
+     {
+      "blockKey": "afterSaleTrend",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     }
+    ]
+   },
+   "type": "afterSaleOverall"
+  }
+ },
+ {
+  "page": "/app-datacenter/business-account",
+  "query": {
+   "type": "sellerDealAccountList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "sellerManageType": "自营",
+       "newCarrierNameGroup": "all"
+      },
+      "blockKey": "sellerDealAccountList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-account",
+  "query": {
+   "type": "sellerDealSingleAccountOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "sellerDealSingleAccountOverall",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "accountUserId": ""
+      }
+     },
+     {
+      "blockKey": "sellerDealSingleAccountTrend",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "accountUserId": ""
+      }
+     }
+    ]
+   },
+   "type": "sellerDealSingleAccountOverall"
+  }
+ },
+ {
+  "page": "/app-datacenter/business-account",
+  "query": {
+   "type": "sellerDealSingleAccountCarrierOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "accountUserId": "ID01"
+      },
+      "blockKey": "sellerDealSingleAccountCarrierOverall"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-account",
+  "query": {
+   "type": "sellerDealSingleAccountDiscoveryList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "accountUserId": "ID01"
+      },
+      "page": 1,
+      "size": 5,
+      "blockKey": "sellerDealSingleAccountDiscoveryList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-account",
+  "query": {
+   "type": "sellerDealSingleAccountItemList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "accountUserId": "ID01",
+       "newCarrierNameGroup": "全部"
+      },
+      "page": 1,
+      "size": 5,
+      "blockKey": "sellerDealSingleAccountItemList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-account",
+  "query": {
+   "type": "sellerDealSingleAccountOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "sellerDealSingleAccountOverall",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "accountUserId": "ID01"
+      }
+     },
+     {
+      "blockKey": "sellerDealSingleAccountTrend",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "accountUserId": "ID01"
+      }
+     }
+    ]
+   },
+   "type": "sellerDealSingleAccountOverall"
+  }
+ },
+ {
+  "page": "/app-datacenter/business-cps",
+  "query": {
+   "type": "sellerDistributorDataOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "sellerDistributorDataOverall",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     },
+     {
+      "blockKey": "sellerDistributorDataTrend",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     }
+    ]
+   },
+   "type": "sellerDistributorDataOverall"
+  }
+ },
+ {
+  "page": "/app-datacenter/business-cps",
+  "query": {
+   "type": "sellerDistributorList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      },
+      "orderBy": [
+       {
+        "field": "payGmv",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 5,
+      "blockKey": "sellerDistributorList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-cps",
+  "query": {
+   "type": "sellerDistributorDataByCarrierType"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "sellerDistributorDataByCarrierType",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     }
+    ]
+   },
+   "type": "sellerDistributorDataByCarrierType"
+  }
+ },
+ {
+  "page": "/app-datacenter/business-cps",
+  "query": {
+   "type": "sellerDistributorList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      },
+      "orderBy": [
+       {
+        "field": "payGmv",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 10,
+      "blockKey": "sellerDistributorList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-cps",
+  "query": {
+   "type": "sellerDistributorList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      },
+      "page": 1,
+      "size": 200,
+      "blockKey": "sellerDistributorList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-order",
+  "query": {
+   "type": "sellerCarrierChannelDetailListV2"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_1",
+       "dateType": 1,
+       "packageIds": "",
+       "newItemIds": "",
+       "accountIdName": "",
+       "carrierPageId": ""
+      },
+      "page": 1,
+      "size": 10,
+      "blockKey": "sellerCarrierChannelDetailListV2"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-overview",
+  "query": {
+   "type": "sellerDealCarrierOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      },
+      "blockKey": "sellerDealCarrierOverall"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-overview",
+  "query": {
+   "type": "sellerDealAccountList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "newCarrierNameGroup": "all"
+      },
+      "page": 1,
+      "size": 5,
+      "blockKey": "sellerDealAccountList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-overview",
+  "query": {
+   "type": "sellerCarrierChannelOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "sellerManageType": "all"
+      },
+      "blockKey": "sellerCarrierChannelOverall"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-overview",
+  "query": {
+   "type": "sellerTrdPopCompOverallV2"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "sellerTrdPopCompOverallV2",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "cycle": 2,
+       "newCarrierNameGroup": "全部"
+      }
+     },
+     {
+      "blockKey": "sellerTrdPopCompTrendV2",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "cycle": 2,
+       "newCarrierNameGroup": "全部"
+      }
+     }
+    ]
+   },
+   "type": "sellerTrdPopCompOverallV2"
+  }
+ },
+ {
+  "page": "/app-datacenter/business-overview",
+  "query": {
+   "type": "sellerDealAccountList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "newCarrierNameGroup": "all"
+      },
+      "orderBy": [
+       {
+        "field": "payGmv",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 5,
+      "blockKey": "sellerDealAccountList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-overview",
+  "query": {
+   "type": "sellerCarrierChannelTrend"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "sellerManageType": "all"
+      },
+      "chartType": 2,
+      "label": "payGmv",
+      "blockKey": "sellerCarrierChannelTrend"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-overview",
+  "query": {
+   "type": "sellerDealCarrierAccountList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "sellerManageType": "自营",
+       "newCarrierNameGroup": "笔记"
+      },
+      "orderBy": [
+       {
+        "field": "payGmv",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 5,
+      "blockKey": "sellerDealCarrierAccountList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-refund/pay-time",
+  "query": {
+   "type": "sellerRefundOverallSumDataByPayTime"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "sellerRefundOverallSumDataByPayTime",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "sellerManageType": "全部",
+       "newCarrierNameGroup": "全部"
+      }
+     },
+     {
+      "blockKey": "sellerRefundOverallSumDataTrendByPayTime",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "sellerManageType": "全部",
+       "newCarrierNameGroup": "全部"
+      }
+     }
+    ]
+   },
+   "type": "sellerRefundOverallSumDataByPayTime"
+  }
+ },
+ {
+  "page": "/app-datacenter/business-refund/pay-time",
+  "query": {
+   "type": "sellerRefundTimeTypeListByPayTime"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "sellerManageType": "全部",
+       "newCarrierNameGroup": "全部",
+       "refundAfterSaleType": "全部"
+      },
+      "blockKey": "sellerRefundTimeTypeListByPayTime"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-refund/pay-time",
+  "query": {
+   "type": "sellerRefundDiscoveryListByPayTime"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "sellerManageType": "全部",
+       "newCarrierNameGroup": "笔记",
+       "refundAfterSaleType": "全部"
+      },
+      "orderBy": [
+       {
+        "field": "payRefundRate",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 5,
+      "blockKey": "sellerRefundDiscoveryListByPayTime"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-refund/pay-time",
+  "query": {
+   "type": "sellerRefundAccountListByPayTime"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "sellerManageType": "全部",
+       "newCarrierNameGroup": "全部",
+       "refundAfterSaleType": "全部"
+      },
+      "orderBy": [
+       {
+        "field": "payRefundRate",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 5,
+      "blockKey": "sellerRefundAccountListByPayTime"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-refund/pay-time",
+  "query": {
+   "type": "sellerRefundReasonDataListByPayTime"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "sellerManageType": "全部",
+       "newCarrierNameGroup": "全部",
+       "refundAfterSaleType": "全部"
+      },
+      "orderBy": [
+       {
+        "field": "payRefundRate",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 10,
+      "blockKey": "sellerRefundReasonDataListByPayTime"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-refund/pay-time",
+  "query": {
+   "type": "sellerRefundItemList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "sellerManageType": "全部",
+       "newCarrierNameGroup": "全部",
+       "refundAfterSaleType": "全部"
+      },
+      "orderBy": [
+       {
+        "field": "payRefundRate",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 10,
+      "blockKey": "sellerRefundItemList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-refund/pay-time",
+  "query": {
+   "type": "sellerRefundCarrierOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      },
+      "blockKey": "sellerRefundCarrierOverall"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-refund/pay-time",
+  "query": {
+   "type": "sellerRefundAccountList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "newCarrierNameGroup": "all"
+      },
+      "orderBy": [
+       {
+        "field": "refundPayGmv",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 5,
+      "blockKey": "sellerRefundAccountList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-refund/pay-time",
+  "query": {
+   "type": "sellerRefundCategoryDataListV2"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      },
+      "orderBy": [
+       {
+        "field": "refundPayGmv",
+        "orderBy": "desc"
+       }
+      ],
+      "blockKey": "sellerRefundCategoryDataListV2"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-refund/pay-time",
+  "query": {
+   "type": "sellerRefundOverallSumData"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "sellerRefundOverallSumData",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "sellerManageType": "all"
+      }
+     },
+     {
+      "blockKey": "sellerRefundOverallSumDataTrend",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "sellerManageType": "all"
+      }
+     }
+    ]
+   },
+   "type": "sellerRefundOverallSumData"
+  }
+ },
+ {
+  "page": "/app-datacenter/business-refund/pay-time",
+  "query": {
+   "type": "sellerRefundAccountListByPayTime"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "sellerManageType": "全部",
+       "newCarrierNameGroup": "全部"
+      },
+      "page": 1,
+      "size": 100,
+      "blockKey": "sellerRefundAccountListByPayTime"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-refund/pay-time",
+  "query": {
+   "type": "sellerRefundCarrierAccountList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "sellerManageType": "自营",
+       "newCarrierNameGroup": "笔记"
+      },
+      "orderBy": [
+       {
+        "field": "refundPayGmv",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 5,
+      "blockKey": "sellerRefundCarrierAccountList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/business-refund/pay-time",
+  "query": {
+   "type": "sellerRefundReasonDataList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "newCarrierNameGroup": "all"
+      },
+      "orderBy": [
+       {
+        "field": "refundPayGmv",
+        "orderBy": "desc"
+       },
+       {
+        "field": "onlyRefundUserNum",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 5,
+      "blockKey": "sellerRefundReasonDataList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/comment-overview",
+  "query": {
+   "type": "commentDataOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "commentDataOverall",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     },
+     {
+      "blockKey": "commentDataTrend",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     }
+    ]
+   },
+   "type": "commentDataOverall"
+  }
+ },
+ {
+  "page": "/app-datacenter/comment-overview",
+  "query": {
+   "type": "commentDetailList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "commentType": "差评",
+       "labelType": ""
+      },
+      "orderBy": [
+       {
+        "field": "labelCnt",
+        "sort": "desc"
+       }
+      ],
+      "blockKey": "commentDetailList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/comment-overview",
+  "query": {
+   "type": "commentDataOverall,commentDataOverall,commentDataOverall,commentDataOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "commentDataOverall",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     },
+     {
+      "blockKey": "commentDataOverall",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     },
+     {
+      "blockKey": "commentDataOverall",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     },
+     {
+      "blockKey": "commentDataOverall",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     }
+    ]
+   },
+   "type": "commentDataOverall"
+  }
+ },
+ {
+  "page": "/app-datacenter/comment-overview",
+  "query": {
+   "type": "itemCommentDetailListV2"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "idOrName": "",
+       "firstCategoryName": "",
+       "secondCategoryName": ""
+      },
+      "orderBy": [
+       {
+        "field": "negativeCommentCnt",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 10,
+      "blockKey": "itemCommentDetailListV2"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/customer-data",
+  "query": {
+   "type": "sellerCSOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateType": 5,
+       "date": "2026-08-01"
+      },
+      "blockKey": "sellerCSOverall"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/customer-data",
+  "query": {
+   "type": "sellerCSOverall"
+  },
+  "body": {
+   "requestBody": {
+    "url": "/api/edith/butterfly/data",
+    "blockElements": [
+     {
+      "blockKey": "sellerCSOverall",
+      "filterMap": {
+       "dateSelectType": "week",
+       "dateType": 4,
+       "date": "2026-09-28"
+      }
+     },
+     {
+      "blockKey": "sellerCSTrend",
+      "filterMap": {
+       "dateSelectType": "week",
+       "dateType": 4,
+       "date": "2026-09-28"
+      }
+     },
+     {
+      "blockKey": "sellerCSExcellentTrend",
+      "filterMap": {
+       "dateSelectType": "week",
+       "dateType": 4,
+       "date": "2026-09-28"
+      }
+     }
+    ]
+   },
+   "type": "sellerCSOverall"
+  }
+ },
+ {
+  "page": "/app-datacenter/customer-data",
+  "query": {
+   "type": "sellerCSOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "week",
+       "dateType": 4,
+       "date": "2026-09-28"
+      },
+      "blockKey": "sellerCSOverall"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/customer-data",
+  "query": {
+   "type": "sellerCSCaseList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "week",
+       "dateType": 4,
+       "date": "2026-09-28",
+       "csaUserId": "",
+       "isReply": ""
+      },
+      "page": 1,
+      "size": 10,
+      "blockKey": "sellerCSCaseList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/customer-data",
+  "query": {
+   "type": "sellerCSReasonsDescList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "week",
+       "dateType": 4,
+       "date": "2026-09-28"
+      },
+      "blockKey": "sellerCSReasonsDescList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/customer-data",
+  "query": {
+   "type": "sellerCSUserInfoList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "week",
+       "dateType": 4,
+       "date": "2026-09-28"
+      },
+      "blockKey": "sellerCSUserInfoList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/flow-overview",
+  "query": {
+   "type": "arkSellerOverallSumData"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "arkSellerOverallSumData",
+      "filterMap": {
+       "dateSelectType": "recent_30",
+       "dateType": 3
+      }
+     },
+     {
+      "blockKey": "arkSellerOverallSumDataTrend",
+      "filterMap": {
+       "dateSelectType": "recent_30",
+       "dateType": 3
+      }
+     }
+    ]
+   },
+   "type": "arkSellerOverallSumData"
+  }
+ },
+ {
+  "page": "/app-datacenter/flow-overview",
+  "query": {
+   "type": "sellerCarrierGmvOverallV2"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "sellerCarrierGmvOverallV2",
+      "filterMap": {
+       "dateSelectType": "recent_30",
+       "dateType": 3
+      }
+     },
+     {
+      "blockKey": "sellerCarrierGmvTrendV2",
+      "filterMap": {
+       "dateSelectType": "recent_30",
+       "dateType": 3
+      }
+     }
+    ]
+   },
+   "type": "sellerCarrierGmvOverallV2"
+  }
+ },
+ {
+  "page": "/app-datacenter/flow-overview",
+  "query": {
+   "type": "sellerCarrierDataListV2"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_30",
+       "dateType": 3,
+       "newCarrierName": "all",
+       "newCarrierNameGroup": "all"
+      },
+      "orderBy": [
+       {
+        "field": "goodsUv",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 20,
+      "blockKey": "sellerCarrierDataListV2"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/flow-overview",
+  "query": {
+   "type": "seller2TabStatus"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateType": 1
+      },
+      "blockKey": "seller2TabStatus"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/logistics-data",
+  "query": {
+   "type": "sellerExpressOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "sellerExpressOverall",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     },
+     {
+      "blockKey": "sellerExpressTrend",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     }
+    ]
+   },
+   "type": "sellerExpressOverall"
+  }
+ },
+ {
+  "page": "/app-datacenter/logistics-data",
+  "query": {
+   "type": "sellerExpressCompanyList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      },
+      "size": 99,
+      "page": 1,
+      "blockKey": "sellerExpressCompanyList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/search-overview",
+  "query": {
+   "type": "sellerSearchOverallV2"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "sellerSearchOverallV2",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     },
+     {
+      "blockKey": "sellerSearchTrendV2",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     }
+    ]
+   },
+   "type": "sellerSearchOverallV2"
+  }
+ },
+ {
+  "page": "/app-datacenter/search-overview",
+  "query": {
+   "type": "sellerSearchCarrierOverallV2"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "sellerSearchCarrierOverallV2",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "newCarrierNameGroup": "笔记"
+      }
+     },
+     {
+      "blockKey": "sellerSearchCarrierTrendV2",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "newCarrierNameGroup": "笔记"
+      }
+     }
+    ]
+   },
+   "type": "sellerSearchCarrierOverallV2"
+  }
+ },
+ {
+  "page": "/app-datacenter/search-overview",
+  "query": {
+   "type": "sellerSearchCarrierUserListV2"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "newCarrierNameGroup": "笔记",
+       "sellerManageType": "自营"
+      },
+      "blockKey": "sellerSearchCarrierUserListV2"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/search-overview",
+  "query": {
+   "type": "sellerSearchCarrierListV2"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "newCarrierNameGroup": "笔记",
+       "sellerManageType": "all",
+       "carrierIdOrName": "",
+       "itemFilterValue": ""
+      },
+      "orderBy": [
+       {
+        "field": "carrierNewGoodsImpUv",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 10,
+      "blockKey": "sellerSearchCarrierListV2"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/search-overview",
+  "query": {
+   "type": "sellerSearchCarrierUserListV2"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "newCarrierNameGroup": "笔记",
+       "sellerManageType": "带货"
+      },
+      "blockKey": "sellerSearchCarrierUserListV2"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/search-overview/words",
+  "query": {
+   "type": "sellerSearchQueryListV2"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "newCarrierNameGroup": "all",
+       "searchWord": ""
+      },
+      "orderBy": [
+       {
+        "field": "carrierNewGoodsImpUv",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 10,
+      "blockKey": "sellerSearchQueryListV2"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/anchor-analysis",
+  "query": {
+   "type": "liveDataAnchorOverAll"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      },
+      "blockKey": "liveDataAnchorOverAll"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/anchor-analysis",
+  "query": {
+   "type": "liveDataAnchorItemList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      },
+      "page": 1,
+      "size": 10,
+      "blockKey": "liveDataAnchorItemList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/anchor-analysis",
+  "query": {
+   "type": "sellerLiveAnchorList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      },
+      "blockKey": "sellerLiveAnchorList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/anchor-analysis",
+  "query": {
+   "type": "liveDataAnchorOverAll"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "anchorType": 2,
+       "anchorId": "ID02"
+      },
+      "blockKey": "liveDataAnchorOverAll"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/anchor-analysis",
+  "query": {
+   "type": "liveDataAnchorRoomList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "liveDataAnchorRoomList",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "anchorType": 2,
+       "anchorId": "ID02"
+      }
+     }
+    ]
+   },
+   "type": "liveDataAnchorRoomList"
+  }
+ },
+ {
+  "page": "/app-datacenter/anchor-analysis",
+  "query": {
+   "type": "liveDataAnchorItemList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "anchorType": 2,
+       "anchorId": "ID02"
+      },
+      "page": 1,
+      "size": 10,
+      "blockKey": "liveDataAnchorItemList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/fair",
+  "query": {
+   "type": "seller2TabDataOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "seller2TabDataOverall",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "accountManageType": "全部",
+       "newCarrierNameGroup": "全部"
+      }
+     },
+     {
+      "blockKey": "seller2TabDataTrend",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "accountManageType": "全部",
+       "newCarrierNameGroup": "全部"
+      }
+     }
+    ]
+   },
+   "type": "seller2TabDataOverall"
+  }
+ },
+ {
+  "page": "/app-datacenter/fair",
+  "query": {
+   "type": "seller2TabDataOverall,seller2TabDataOverall,seller2TabDataOverall,seller2TabDataOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "seller2TabDataOverall",
+      "filterMap": {
+       "newCarrierNameGroup": "全部",
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "accountManageType": "全部"
+      }
+     },
+     {
+      "blockKey": "seller2TabDataOverall",
+      "filterMap": {
+       "newCarrierNameGroup": "笔记",
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "accountManageType": "全部"
+      }
+     },
+     {
+      "blockKey": "seller2TabDataOverall",
+      "filterMap": {
+       "newCarrierNameGroup": "直播",
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "accountManageType": "全部"
+      }
+     },
+     {
+      "blockKey": "seller2TabDataOverall",
+      "filterMap": {
+       "newCarrierNameGroup": "商卡",
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "accountManageType": "全部"
+      }
+     }
+    ]
+   },
+   "type": "seller2TabDataOverall"
+  }
+ },
+ {
+  "page": "/app-datacenter/fair",
+  "query": {
+   "type": "seller2TabDataOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "seller2TabDataOverall",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "accountManageType": "全部",
+       "newCarrierNameGroup": "全部"
+      }
+     }
+    ]
+   },
+   "type": "seller2TabDataOverall"
+  }
+ },
+ {
+  "page": "/app-datacenter/fair",
+  "query": {
+   "type": "seller2TabStatus"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateType": 1
+      },
+      "blockKey": "seller2TabStatus"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/fair",
+  "query": {
+   "type": "seller2TabRefundOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateType": 3
+      },
+      "blockKey": "seller2TabRefundOverall"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/fair",
+  "query": {
+   "type": "seller2TabRefundFilterList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateType": 3
+      },
+      "blockKey": "seller2TabRefundFilterList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/fair",
+  "query": {
+   "type": "seller2TabItemList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "accountManageType": "全部",
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      },
+      "orderBy": [
+       {
+        "field": "payGmv",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 10,
+      "blockKey": "seller2TabItemList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/good-data/category-analysis",
+  "query": {
+   "type": "arkSellerCategoryDataListV2"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_1",
+       "dateType": 1
+      },
+      "blockKey": "arkSellerCategoryDataListV2"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/group-chat",
+  "query": {
+   "type": "ArkChatOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "ArkChatOverall",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     },
+     {
+      "blockKey": "ArkChatTrend",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     }
+    ]
+   },
+   "type": "ArkChatOverall"
+  }
+ },
+ {
+  "page": "/app-datacenter/group-chat",
+  "query": {
+   "type": "ArkChatCarrierTable"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      },
+      "orderBy": [
+       {
+        "field": "payGmv",
+        "orderBy": "desc"
+       }
+      ],
+      "blockKey": "ArkChatCarrierTable"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/homepage",
+  "query": {
+   "type": "sellerShopSourceOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_1",
+       "dateType": 1,
+       "cycle": 0,
+       "userType": "all",
+       "sourcePage": "他人页"
+      },
+      "blockKey": "sellerShopSourceOverall"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/homepage",
+  "query": {
+   "type": "sellerShopSourceTrend"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_1",
+       "dateType": 1,
+       "cycle": 0,
+       "userType": "all",
+       "sourcePage": "他人页"
+      },
+      "blockKey": "sellerShopSourceTrend"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/homepage",
+  "query": {
+   "type": "sellerShopPageOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_1",
+       "dateType": 1
+      },
+      "blockKey": "sellerShopPageOverall"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/homepage",
+  "query": {
+   "type": "sellerShopPageTrend"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_1",
+       "dateType": 1
+      },
+      "blockKey": "sellerShopPageTrend"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/live-list",
+  "query": {
+   "type": "anchorLivingRoomList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateType": -1
+      },
+      "blockKey": "anchorLivingRoomList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/live-list",
+  "query": {
+   "type": "sellerLiveDetailData"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "now",
+       "dateType": -1,
+       "anchorType": 0,
+       "anchorId": "all"
+      },
+      "page": 1,
+      "size": 10,
+      "orderBy": [
+       {
+        "field": "liveStartTime",
+        "orderBy": "desc"
+       },
+       {
+        "field": "liveId",
+        "orderBy": "asc"
+       }
+      ],
+      "blockKey": "sellerLiveDetailData"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/live-list",
+  "query": {
+   "type": "sellerLiveAnchorList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "now",
+       "dateType": -1
+      },
+      "blockKey": "sellerLiveAnchorList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/live-list",
+  "query": {
+   "type": "sellerLiveAnchorDataOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "now",
+       "dateType": -1,
+       "anchorType": 0,
+       "anchorId": "all"
+      },
+      "blockKey": "sellerLiveAnchorDataOverall"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/live-list",
+  "query": {
+   "type": "arkSellerLiveMainAccount"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateType": 1
+      },
+      "blockKey": "arkSellerLiveMainAccount"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/live-overview-v2",
+  "query": {
+   "type": "liveSellerDataOverAll"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "liveSellerDataOverAll",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "liveType": "11"
+      }
+     },
+     {
+      "blockKey": "liveSellerDataTrend",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "liveType": "11"
+      }
+     }
+    ]
+   },
+   "type": "liveSellerDataOverAll"
+  }
+ },
+ {
+  "page": "/app-datacenter/live-overview-v2",
+  "query": {
+   "type": "liveDataItemListV2"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "itemIdName": "",
+       "contractChannel": "全部"
+      },
+      "page": 1,
+      "size": 5,
+      "blockKey": "liveDataItemListV2"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/live-overview-v2",
+  "query": {
+   "type": "liveDataAnchorList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      },
+      "page": 1,
+      "size": 5,
+      "blockKey": "liveDataAnchorList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/note-blue-chain",
+  "query": {
+   "type": "sellerNoteCmtBlueAnthorSearch"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "authorType": 0
+      },
+      "blockKey": "sellerNoteCmtBlueAnthorSearch"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/note-blue-chain",
+  "query": {
+   "type": "sellerNoteCmtBlueAnthorSearch"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "authorType": 1
+      },
+      "blockKey": "sellerNoteCmtBlueAnthorSearch"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/note-blue-chain",
+  "query": {
+   "type": "sellerNoteCmtBlueOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "sellerNoteCmtBlueOverall",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "goodsMngType": "全部"
+      }
+     },
+     {
+      "blockKey": "sellerNoteCmtBlueTrend",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "goodsMngType": "全部"
+      }
+     }
+    ]
+   },
+   "type": "sellerNoteCmtBlueOverall"
+  }
+ },
+ {
+  "page": "/app-datacenter/note-blue-chain",
+  "query": {
+   "type": "sellerNoteCmtBlueNoteTable"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "noteAuthorMngType": "全部",
+       "noteAnthorFilterValue": "",
+       "cmtBlueAuthorMngType": "全部",
+       "blueAnthorFilterValue": "",
+       "noteFilterValue": "",
+       "goodsMngType": "全部",
+       "itemFilterValue": "",
+       "pageNo": 1,
+       "pageSize": 10,
+       "orderField": "cmtBlueGoodsPayGmv",
+       "sortType": "desc"
+      },
+      "orderBy": [
+       {
+        "field": "cmtBlueGoodsPayGmv",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 10,
+      "blockKey": "sellerNoteCmtBlueNoteTable"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/note-cooperate",
+  "query": {
+   "type": "sellerShoppingNoteUserList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "sellerShoppingNoteUserList",
+      "filterMap": {
+       "dateSelectType": "recent_30",
+       "dateType": 3
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/note-cooperate",
+  "query": {
+   "type": "sellerShoppingNoteOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "sellerShoppingNoteOverall",
+      "filterMap": {
+       "dateSelectType": "recent_30",
+       "dateType": 3
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/note-cooperate",
+  "query": {
+   "type": "sellerShoppingNoteUserOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "sellerShoppingNoteUserOverall",
+      "filterMap": {
+       "dateSelectType": "recent_30",
+       "dateType": 3
+      }
+     },
+     {
+      "blockKey": "sellerShoppingNoteUserTrend",
+      "filterMap": {
+       "dateSelectType": "recent_30",
+       "dateType": 3
+      }
+     }
+    ]
+   },
+   "type": "sellerShoppingNoteUserOverall"
+  }
+ },
+ {
+  "page": "/app-datacenter/note-cooperate",
+  "query": {
+   "type": "sellerShoppingNoteDetailList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "sellerShoppingNoteDetailList",
+      "filterMap": {
+       "dateSelectType": "recent_30",
+       "dateType": 3,
+       "orderField": "payGmv",
+       "sortType": "desc",
+       "firstCategoryId": "",
+       "secondCategoryId": "",
+       "pageNo": 1,
+       "pageSize": 10,
+       "noteFilterValue": "",
+       "itemFilterValue": ""
+      },
+      "page": 1,
+      "size": 10,
+      "orderBy": [
+       {
+        "field": "payGmv",
+        "orderBy": "desc"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/note-data/goods",
+  "query": {
+   "type": "arkSellerNoteAccountList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateType": 3
+      },
+      "blockKey": "arkSellerNoteAccountList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/note-data/goods",
+  "query": {
+   "type": "arkSellerNoteGoodsNoteOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "accountUserId": "ALL",
+       "noteType": 1,
+       "dateSelectType": "recent_1",
+       "dateType": 1
+      },
+      "blockKey": "arkSellerNoteGoodsNoteOverall"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/note-data/goods",
+  "query": {
+   "type": "arkSellerNoteGoodsNoteCoreOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "arkSellerNoteGoodsNoteCoreOverall",
+      "filterMap": {
+       "dateSelectType": "recent_1",
+       "dateType": 1,
+       "publishTimeWindowCode": 0,
+       "accountUserId": "ALL",
+       "noteType": 1
+      }
+     },
+     {
+      "blockKey": "arkSellerNoteGoodsNoteCoreTrend",
+      "filterMap": {
+       "dateSelectType": "recent_1",
+       "dateType": 1,
+       "publishTimeWindowCode": 0,
+       "accountUserId": "ALL",
+       "noteType": 1
+      }
+     }
+    ]
+   },
+   "type": "arkSellerNoteGoodsNoteCoreOverall"
+  }
+ },
+ {
+  "page": "/app-datacenter/note-data/goods",
+  "query": {
+   "type": "arkSellerNoteGoodsNoteDataList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateSelectType": "recent_1",
+       "dateType": 1,
+       "publishTimeWindowCode": 0
+      },
+      "orderBy": [
+       {
+        "field": "notePayGmv",
+        "orderBy": "desc"
+       }
+      ],
+      "page": 1,
+      "size": 10,
+      "blockKey": "arkSellerNoteGoodsNoteDataList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/note-data/goods",
+  "query": {
+   "type": "arkSellerNoteGoodsNoteChannelList"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "accountUserId": "ALL",
+       "dateSelectType": "recent_1",
+       "dateType": 1,
+       "noteType": 1,
+       "publishTimeWindowCode": 0
+      },
+      "orderBy": [
+       {
+        "field": "notePayGmv",
+        "orderBy": "desc"
+       }
+      ],
+      "blockKey": "arkSellerNoteGoodsNoteChannelList"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/good-data",
+  "query": {
+   "type": "arkSellerOverallSumData"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "arkSellerOverallSumData",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     },
+     {
+      "blockKey": "arkSellerOverallSumDataTrend",
+      "filterMap": {
+       "dateSelectType": "recent_7",
+       "dateType": 2
+      }
+     }
+    ]
+   },
+   "type": "arkSellerOverallSumData"
+  }
+ },
+ {
+  "page": "/app-datacenter/good-data",
+  "query": {
+   "type": "goodsOverallSellerNItemRankListV3"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "filterMap": {
+       "displayViewType": 2,
+       "idOrName": "",
+       "sellerManageType": "all",
+       "newCarrierNameGroup": "all",
+       "dateSelectType": "recent_7",
+       "dateType": 2,
+       "pageNo": 1,
+       "pageSize": 10
+      },
+      "page": 1,
+      "size": 10,
+      "orderBy": [
+       {
+        "field": "payGmv",
+        "orderBy": "desc"
+       }
+      ],
+      "blockKey": "goodsOverallSellerNItemRankListV3"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/overview",
+  "query": {
+   "type": "sellerCarrierChannelOverall"
+  },
+  "body": {
+   "requestBody": {
+    "blockElements": [
+     {
+      "blockKey": "sellerCarrierChannelOverall",
+      "filterMap": {
+       "dateType": 3,
+       "dateSelectType": "recent_30",
+       "sellerManageType": "all"
+      }
+     },
+     {
+      "blockKey": "sellerCarrierChannelTrend",
+      "filterMap": {
+       "dateType": 3,
+       "dateSelectType": "recent_30",
+       "sellerManageType": "all"
+      }
+     }
+    ]
+   },
+   "type": "sellerCarrierChannelOverall"
+  }
+ },
+ {
+  "page": "/app-datacenter/overview",
+  "query": {
+   "type": "expressRankDataV2"
+  },
+  "body": {
+   "requestBody": {
+    "conditions": {
+     "aggregateType": "single_data:flat_table",
+     "blockKey": "service_radar",
+     "blockName": "服务雷达"
+    },
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateType": 3,
+       "dateSelectType": "recent_30"
+      },
+      "blockKey": "expressRankDataV2"
+     },
+     {
+      "filterMap": {
+       "dateType": 3,
+       "dateSelectType": "recent_30"
+      },
+      "blockKey": "afterSaleRankDataV2"
+     },
+     {
+      "filterMap": {
+       "dateType": 3,
+       "dateSelectType": "recent_30"
+      },
+      "blockKey": "goodsReviewRankDataV2"
+     },
+     {
+      "filterMap": {
+       "dateType": 3,
+       "dateSelectType": "recent_30"
+      },
+      "blockKey": "csRankDataV2"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/overview",
+  "query": {
+   "type": "serviceExpressOverall"
+  },
+  "body": {
+   "requestBody": {
+    "conditions": {
+     "aggregateType": "single_data:single_data",
+     "blockKey": "service_overall",
+     "blockName": "服务雷达"
+    },
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateType": 3,
+       "dateSelectType": "recent_30"
+      },
+      "blockKey": "serviceExpressOverall"
+     },
+     {
+      "filterMap": {
+       "dateType": 3,
+       "dateSelectType": "recent_30"
+      },
+      "blockKey": "serviceAfterSaleOverall"
+     },
+     {
+      "filterMap": {
+       "dateType": 3,
+       "dateSelectType": "recent_30"
+      },
+      "blockKey": "serviceCsOverall"
+     },
+     {
+      "filterMap": {
+       "dateType": 3,
+       "dateSelectType": "recent_30"
+      },
+      "blockKey": "serviceGoodsReviewOverall"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "page": "/app-datacenter/overview",
+  "query": {
+   "type": "serviceExpressTrend"
+  },
+  "body": {
+   "requestBody": {
+    "conditions": {
+     "aggregateType": "time_line:time_line",
+     "blockKey": "service_trend",
+     "blockName": "服务雷达"
+    },
+    "blockElements": [
+     {
+      "filterMap": {
+       "dateType": 3,
+       "dateSelectType": "recent_30"
+      },
+      "blockKey": "serviceExpressTrend"
+     },
+     {
+      "filterMap": {
+       "dateType": 3,
+       "dateSelectType": "recent_30"
+      },
+      "blockKey": "serviceAfterSaleTrend"
+     },
+     {
+      "filterMap": {
+       "dateType": 3,
+       "dateSelectType": "recent_30"
+      },
+      "blockKey": "serviceCsTrend"
+     },
+     {
+      "filterMap": {
+       "dateType": 3,
+       "dateSelectType": "recent_30"
+      },
+      "blockKey": "serviceGoodsReviewTrend"
+     }
+    ]
+   }
+  }
+ }
+]

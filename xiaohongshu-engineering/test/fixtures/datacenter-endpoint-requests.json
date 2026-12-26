@@ -1,0 +1,115 @@
+[
+ {
+  "page": "/app-datacenter/good-data/real-time",
+  "method": "GET",
+  "path": "/api/edith/business_data/realtime_item_v2",
+  "query": {
+   "displayViewType": "2",
+   "pageNo": "1",
+   "pageSize": "10",
+   "total": "0",
+   "filterValue": ""
+  },
+  "body": null
+ },
+ {
+  "page": "/app-datacenter/good-data/real-time",
+  "method": "GET",
+  "path": "/api/edith/business_data/realtime_item_v2",
+  "query": {
+   "displayViewType": "2",
+   "orderField": "payGmv",
+   "sortType": "desc",
+   "pageNo": "1",
+   "pageSize": "10",
+   "total": "0",
+   "filterValue": ""
+  },
+  "body": null
+ },
+ {
+  "page": "/app-datacenter/homepage",
+  "method": "POST",
+  "path": "/api/edith/business_data/seller/core/page/flow",
+  "query": {},
+  "body": {
+   "dateSelectType": "recent_1",
+   "dateType": 1,
+   "userType": "all",
+   "cycle": 0
+  }
+ },
+ {
+  "page": "/app-datacenter/homepage",
+  "method": "POST",
+  "path": "/api/edith/business_data/seller/page/source/advice",
+  "query": {},
+  "body": {
+   "dateSelectType": "recent_1",
+   "dateType": 1,
+   "cycle": 0,
+   "userType": "all"
+  }
+ },
+ {
+  "page": "/app-datacenter/market/live-rank",
+  "method": "POST",
+  "path": "/api/edith/business/data/live/tops/filter",
+  "query": {},
+  "body": null
+ },
+ {
+  "page": "/app-datacenter/market/live-rank",
+  "method": "POST",
+  "path": "/api/edith/business/data/top/live/data/search",
+  "query": {},
+  "body": {
+   "searchName": "",
+   "topsType": "grow",
+   "timeWindow": 30,
+   "sellerType": "个人店",
+   "isSimilar": false,
+   "page": 1,
+   "size": 10
+  }
+ },
+ {
+  "page": "/app-datacenter/market/live-rank",
+  "method": "POST",
+  "path": "/api/edith/business/data/top/live/self/data",
+  "query": {},
+  "body": {
+   "searchName": "",
+   "topsType": "grow",
+   "timeWindow": 30,
+   "sellerType": "个人店",
+   "isSimilar": false
+  }
+ },
+ {
+  "page": "/app-datacenter/overview",
+  "method": "GET",
+  "path": "/api/edith/business_data/realtime_overview_v2",
+  "query": {},
+  "body": null
+ },
+ {
+  "page": "/app-datacenter/overview",
+  "method": "GET",
+  "path": "/api/edith/business_data/realtime_trend_v2",
+  "query": {
+   "chartType": "2",
+   "label": "seller_real_income_amt"
+  },
+  "body": null
+ },
+ {
+  "page": "/app-datacenter/good-data",
+  "method": "GET",
+  "path": "/api/edith/business_data/item/catagory",
+  "query": {
+   "date": "2026-10-07"
+  },
+  "body": null
+ }
+]

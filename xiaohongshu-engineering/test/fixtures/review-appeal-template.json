@@ -1,0 +1,328 @@
+{
+ "baseResponse": {
+  "success": true
+ },
+ "ticketTemplateDto": {
+  "templateNo": "tpl00000000000000000000000000001",
+  "ticketTemplateName": "评价申诉（测试模板）",
+  "businessLineId": 3,
+  "businessName": "B端",
+  "firstTouchType": "MESSAGE",
+  "id": 1,
+  "workflowId": "standard_business_process"
+ },
+ "baseFields": [
+  {
+   "stageType": "CLOSE",
+   "require": true,
+   "refField": {
+    "systemConfig": {
+     "type": "NORMAL",
+     "tips": "申诉结果",
+     "aliasCode": "APPEAL_RESULT",
+     "copyable": false
+    },
+    "toExternal": false,
+    "require": false,
+    "config": "{\"options\":[\"申诉通过\",\"申诉不通过\"]}",
+    "fieldNo": "202305190004",
+    "name": "申诉结果",
+    "stageType": "ALL",
+    "fieldType": "3",
+    "sourceType": "SYSTEM"
+   },
+   "toExternal": true,
+   "fieldType": "9",
+   "config": "{\"systemFieldNo\":\"202305190004\"}",
+   "fieldNo": "fld00000000000000000000000000001",
+   "sourceType": "BASE",
+   "id": 0,
+   "name": "申诉结果"
+  },
+  {
+   "stageType": "CLOSE",
+   "require": true,
+   "sourceType": "BASE",
+   "id": 0,
+   "name": "处理结果",
+   "fieldType": "2",
+   "fieldNo": "fld00000000000000000000000000002",
+   "systemConfig": {
+    "type": "NORMAL",
+    "tips": "结单通知内容",
+    "aliasCode": "HANDLE_RESULT",
+    "copyable": false
+   },
+   "toExternal": false
+  },
+  {
+   "sourceType": "BASE",
+   "refField": {
+    "stageType": "ALL",
+    "config": "",
+    "fieldNo": "202204120007",
+    "sourceType": "SYSTEM",
+    "systemConfig": {
+     "aliasCode": "CS_TAGS",
+     "copyable": false,
+     "type": "NORMAL",
+     "tips": "工单打点"
+    },
+    "name": "工单打点",
+    "require": false,
+    "fieldType": "10",
+    "toExternal": false
+   },
+   "toExternal": false,
+   "name": "工单打点",
+   "stageType": "CLOSE",
+   "config": "{\"systemFieldNo\":\"202204120007\",\"businessId\":3}",
+   "fieldNo": "fld00000000000000000000000000003",
+   "id": 0,
+   "require": true,
+   "fieldType": "9"
+  },
+  {
+   "fieldNo": "fld00000000000000000000000000004",
+   "sourceType": "BASE",
+   "toExternal": true,
+   "name": "评论ID",
+   "require": true,
+   "fieldType": "9",
+   "config": "{\"systemFieldNo\":\"202305190003\"}",
+   "refField": {
+    "stageType": "ALL",
+    "require": false,
+    "fieldType": "1",
+    "fieldNo": "202305190003",
+    "sourceType": "SYSTEM",
+    "name": "评论ID",
+    "config": "{\"placeholder\":\"\"}",
+    "systemConfig": {
+     "type": "LINK",
+     "tips": "评论ID",
+     "aliasCode": "EVALUATION_ID",
+     "copyable": true
+    },
+    "toExternal": false
+   },
+   "id": 0,
+   "stageType": "CREATE"
+  },
+  {
+   "name": "子评论ID",
+   "require": false,
+   "fieldType": "9",
+   "visibleRange": "PLATFORM",
+   "stageType": "CREATE",
+   "config": "{\"systemFieldNo\":\"202407230001\"}",
+   "fieldNo": "fld00000000000000000000000000005",
+   "sourceType": "BASE",
+   "refField": {
+    "systemConfig": {
+     "copyable": true,
+     "type": "NORMAL",
+     "tips": "子评论ID",
+     "aliasCode": "SUB_EVALUATED_ID"
+    },
+    "name": "子评论ID",
+    "stageType": "CREATE",
+    "fieldType": "1",
+    "config": "{\"placeholder\":\"\"}",
+    "sourceType": "SYSTEM",
+    "toExternal": false,
+    "require": false,
+    "fieldNo": "202407230001"
+   },
+   "toExternal": true,
+   "id": 0
+  },
+  {
+   "name": "商品ID",
+   "fieldType": "9",
+   "config": "{\"systemFieldNo\":\"202204120002\"}",
+   "fieldNo": "fld00000000000000000000000000006",
+   "refField": {
+    "stageType": "ALL",
+    "require": false,
+    "fieldType": "1",
+    "config": "{\"placeholder\":\"\"}",
+    "fieldNo": "202204120002",
+    "sourceType": "SYSTEM",
+    "systemConfig": {
+     "type": "LINK",
+     "tips": "点击查看商品详情",
+     "aliasCode": "GOODS_ID",
+     "link": "",
+     "copyable": true
+    },
+    "toExternal": false,
+    "name": "商品ID"
+   },
+   "stageType": "CREATE",
+   "require": true,
+   "sourceType": "BASE",
+   "toExternal": false,
+   "id": 0
+  },
+  {
+   "id": 0,
+   "stageType": "CREATE",
+   "config": "{\"systemFieldNo\":\"202305190005\"}",
+   "fieldNo": "fld00000000000000000000000000007",
+   "refField": {
+    "name": "点评时间",
+    "stageType": "ALL",
+    "fieldNo": "202305190005",
+    "sourceType": "SYSTEM",
+    "require": false,
+    "fieldType": "1",
+    "config": "{\"type\":\"date\"}",
+    "systemConfig": {
+     "aliasCode": "EVALUATION_TIME",
+     "copyable": false,
+     "type": "NORMAL",
+     "tips": "点评时间"
+    },
+    "toExternal": false
+   },
+   "toExternal": false,
+   "name": "点评时间",
+   "require": true,
+   "fieldType": "9",
+   "sourceType": "BASE"
+  },
+  {
+   "refField": {
+    "config": "{\"placeholder\":\"\"}",
+    "fieldNo": "202204120001",
+    "toExternal": false,
+    "require": false,
+    "fieldType": "1",
+    "sourceType": "SYSTEM",
+    "systemConfig": {
+     "aliasCode": "PACKAGE_ID",
+     "link": "https://eva.xiaohongshu.com/cstools/tools/packages/#PACKAGE_ID#",
+     "copyable": true,
+     "type": "LINK",
+     "tips": "点击可查看订单详情"
+    },
+    "name": "订单号",
+    "stageType": "ALL"
+   },
+   "id": 0,
+   "name": "订单号",
+   "require": true,
+   "fieldType": "9",
+   "toExternal": false,
+   "visibleRange": "PLATFORM",
+   "stageType": "CREATE",
+   "config": "{\"systemFieldNo\":\"202204120001\"}",
+   "fieldNo": "fld00000000000000000000000000008",
+   "sourceType": "BASE"
+  },
+  {
+   "name": "申诉原因",
+   "require": true,
+   "fieldNo": "fld00000000000000000000000000009",
+   "sourceType": "BASE",
+   "id": 0,
+   "stageType": "CREATE",
+   "fieldType": "2",
+   "config": "{\"type\":\"text\",\"placeholder\":\"请描述您的诉求\"}",
+   "toExternal": false
+  },
+  {
+   "name": "其他凭证截图",
+   "stageType": "CREATE",
+   "require": false,
+   "fieldType": "5",
+   "config": "{\"type\":\"text\"}",
+   "fieldNo": "fld00000000000000000000000000010",
+   "sourceType": "BASE",
+   "id": 0,
+   "toExternal": false
+  },
+  {
+   "id": 0,
+   "name": "评分详情",
+   "stageType": "CREATE",
+   "config": "{\"systemFieldNo\":\"202306200001\"}",
+   "sourceType": "BASE",
+   "require": false,
+   "fieldType": "9",
+   "fieldNo": "fld00000000000000000000000000011",
+   "refField": {
+    "stageType": "ALL",
+    "config": "",
+    "sourceType": "SYSTEM",
+    "systemConfig": {
+     "tips": "评分详情",
+     "aliasCode": "APPEAL_DETAIL",
+     "copyable": false,
+     "type": "NORMAL"
+    },
+    "name": "评分详情",
+    "require": false,
+    "fieldType": "2",
+    "fieldNo": "202306200001",
+    "toExternal": false
+   },
+   "toExternal": false
+  },
+  {
+   "fieldNo": "fld00000000000000000000000000012",
+   "stageType": "CREATE",
+   "require": false,
+   "fieldType": "9",
+   "sourceType": "BASE",
+   "refField": {
+    "sourceType": "SYSTEM",
+    "stageType": "ALL",
+    "require": false,
+    "config": "{\"placeholder\":\"\"}",
+    "fieldNo": "202203100004",
+    "systemConfig": {
+     "type": "LINK",
+     "tips": "点击可查看工单详情",
+     "aliasCode": "TICKET_ID",
+     "link": "https://mojito.xiaohongshu.com/workbench/ticket/detail/#TICKET_ID#",
+     "copyable": true,
+     "api": "https://mojito.xiaohongshu.com/web_api/edith/cs/ticket/config/url"
+    },
+    "toExternal": false,
+    "name": "相关工单",
+    "fieldType": "7"
+   },
+   "toExternal": false,
+   "visibleRange": "PLATFORM",
+   "id": 0,
+   "name": "相关工单",
+   "config": "{\"systemFieldNo\":\"202203100004\"}"
+  },
+  {
+   "name": "申诉原因分类",
+   "require": true,
+   "config": "{\"options\":[{\"name\":\"不正当谋利-利用中差评骗赔\",\"description\":\"\"},{\"name\":\"不正当谋利-利用中差评谋取不正当售后\",\"description\":\"\"},{\"name\":\"消费者操作失误或同意屏蔽/删除\",\"description\":\"\"},{\"name\":\"交易已取消\",\"description\":\"\"},{\"name\":\"同行恶意竞争\",\"description\":\"\"},{\"name\":\"报复性下单给中差评\",\"description\":\"\"},{\"name\":\"买A评B或图文不符\",\"description\":\"\"},{\"name\":\"评分与评价不符\",\"description\":\"\"},{\"name\":\"违背产品功能\",\"description\":\"\"},{\"name\":\"签收前评价商品质量问题\",\"description\":\"\"},{\"name\":\"虚假评价商品错发/漏发\",\"description\":\"\"},{\"name\":\"其他类型虚假评价\",\"description\":\"\"},{\"name\":\"广告评价\",\"description\":\"\"},{\"name\":\"恶意对比和导流\",\"description\":\"\"},{\"name\":\"凑字评价\",\"description\":\"\"},{\"name\":\"侵害他人合法权益\",\"description\":\"\"},{\"name\":\"侮辱、辱骂或污言秽语\",\"description\":\"\"},{\"name\":\"泄露他人信息\",\"description\":\"\"},{\"name\":\"危害国家安全、破坏政治与社会稳定\",\"description\":\"\"},{\"name\":\"低俗、媚俗、不良信息\",\"description\":\"\"},{\"name\":\"其他\",\"description\":\"\"}]}",
+   "fieldNo": "fld00000000000000000000000000013",
+   "id": 0,
+   "stageType": "CLOSE",
+   "fieldType": "3",
+   "sourceType": "BASE",
+   "toExternal": false
+  }
+ ],
+ "issues": [
+  {
+   "issueNo": "iss00000000000000000000000000001",
+   "rootNo": "iss00000000000000000000000000001",
+   "description": "",
+   "issueId": 1,
+   "issueName": "晒单评分申诉",
+   "baseFields": [],
+   "parentNo": "-1",
+   "stageToFieldsDTOS": [],
+   "checkers": []
+  }
+ ]
+}

@@ -1,0 +1,277 @@
+{
+ "_note": "Synthetic answers of the 买手合作 frontend (ark-distribution) in the shapes the platform gave on 2026-10-13 (data of /api/edith/distribution/* and /app_api/edith/*). Every value is invented; identity fields carry ZZZ markers so that a test can assert they are never returned. Key sets are the real ones: an order row has 23 keys, a buyer-table row 20.",
+ "account": {
+  "plan_sources": ["red"],
+  "seller": {
+   "target_type": "sku",
+   "seller_level_is_eliminated": false,
+   "permission_closed_manually": false,
+   "used_plan": false,
+   "seller_id": "SELLER-ID-ZZZ",
+   "logo": "https://img.example/logo-ZZZ.png",
+   "biz_types": [],
+   "permission_map": { "1": 2, "2": 2 },
+   "source": "red",
+   "has_permission": true,
+   "seller_type": 9,
+   "shop_name": "SHOP-NAME-ZZZ"
+  },
+  "certification": {
+   "role_status": 2,
+   "professional_account": true,
+   "strong_relation": true,
+   "individual_whitelist": false,
+   "user_id": "USER-ID-ZZZ",
+   "role_type": 3
+  }
+ },
+ "permissions": {
+  "result": { "success": true },
+  "seller_permission_codes": [
+   { "code": "main_page", "desc": "合作首页（测试）" },
+   { "code": "buyer_square", "desc": "买手广场" },
+   { "code": "sample_manage", "desc": "样品管理" }
+  ],
+  "seller_permission_relations": [
+   { "code": "main_page", "sub_relations": [{ "code": "buyer_square" }] }
+  ]
+ },
+ "checks": {
+  "result": { "success": true, "code": 0 },
+  "data": {
+   "default_not_need_return": "true",
+   "commission_rate": "true",
+   "guide_sample_switch": "false",
+   "open_sample_switch": "true",
+   "similar_buyer": "true",
+   "k_recruitment": "false",
+   "find_buyer_agent_gray": "true",
+   "t_brand_activity_spec": "true"
+  }
+ },
+ "rate": { "result": { "success": true }, "recommended_distribution_rate": "12", "recommend_sample_threshold_num": 8 },
+ "pending": { "result": { "success": true, "code": 0 }, "pending_activity_ids": ["act-001"], "pending_count": 1 },
+ "shopPlanNone": { "result": { "success": true } },
+ "cooperation": {
+  "result": { "success": true, "code": 0 },
+  "live_cooperation_infos": [
+   { "indicator": "gmv", "indicator_name": "GMV", "indicator_value": "12.5" },
+   { "indicator": "order_cnt", "indicator_name": "订单量", "indicator_value": "3" },
+   { "indicator": "out_order_cnt", "indicator_name": "成交买手（测试）", "indicator_value": "0" },
+   { "indicator": "out_commission", "indicator_name": "预计支付佣金", "indicator_value": "0.0" },
+   { "indicator": "online_item_cnt", "indicator_name": "推广中商品", "indicator_value": "7" },
+   { "indicator": "imp_pv", "indicator_name": "曝光", "indicator_value": "100" },
+   { "indicator": "click_pv", "indicator_name": "点击", "indicator_value": "20" },
+   { "indicator": "contract_pv", "indicator_name": "选品", "indicator_value": "2" }
+  ]
+ },
+ "goodsRows": [
+  {
+   "plan_id": "",
+   "status": 0,
+   "seller_id": "SELLER-ID-ZZZ",
+   "business_code": 2,
+   "item_info": {
+    "item_id": "item-001",
+    "name": "ITEM-NAME-ZZZ-1",
+    "price_min": "10.00",
+    "price_max": "12.50",
+    "stock": 30,
+    "buyable": true,
+    "channel_item": false,
+    "category_ids": ["cat-a", "cat-b"],
+    "carriage_insurance": false,
+    "buyer_hot_sale": false,
+    "potential_item": false,
+    "trending_product": false,
+    "image": "https://img.example/item-ZZZ-1.png"
+   }
+  },
+  {
+   "status": 0,
+   "seller_id": "SELLER-ID-ZZZ",
+   "business_code": 2,
+   "item_info": {
+    "item_id": "item-002",
+    "name": "ITEM-NAME-ZZZ-2",
+    "price_min": "5.00",
+    "price_max": "5.00",
+    "stock": 0,
+    "buyable": false,
+    "channel_item": true,
+    "category_ids": ["cat-a"],
+    "carriage_insurance": true,
+    "buyer_hot_sale": true,
+    "potential_item": false,
+    "trending_product": false,
+    "image": "https://img.example/item-ZZZ-2.png"
+   }
+  },
+  {
+   "plan_id": "",
+   "status": 3,
+   "seller_id": "SELLER-ID-ZZZ",
+   "business_code": 2,
+   "item_info": {
+    "item_id": "item-003",
+    "name": "ITEM-NAME-ZZZ-3",
+    "price_min": "7.00",
+    "price_max": "9.00",
+    "stock": 4,
+    "buyable": true,
+    "channel_item": false,
+    "category_ids": [],
+    "carriage_insurance": false,
+    "buyer_hot_sale": false,
+    "potential_item": true,
+    "trending_product": true,
+    "image": "https://img.example/item-ZZZ-3.png"
+   }
+  }
+ ],
+ "featuredPacks": [
+  {
+   "buyerBasicInfo": { "buyerId": "BUYER-ID-ZZZ-1", "buyerName": "BUYER-NAME-ZZZ-1", "grade": 2, "avatar": "https://avatar.example/ZZZ-1", "reqId": "req-1" },
+   "buyerDataInfo": { "sales30Day": 100, "customerUnitPrice": 50, "orderNums30Day": 2, "fansNum": 1000, "buyerCooCategories": [{ "firstCategory": "服饰" }] },
+   "pgyInvitationInfo": {},
+   "buyerTag": { "buyerTags": ["新锐"], "recReasons": ["近期活跃"] },
+   "buyerExposureInfo": { "exposureInfos": [{ "exposureType": 1 }] }
+  },
+  {
+   "buyerBasicInfo": { "buyerId": "BUYER-ID-ZZZ-2", "buyerName": "BUYER-NAME-ZZZ-2", "grade": 1, "avatar": "https://avatar.example/ZZZ-2", "reqId": "req-2" },
+   "buyerDataInfo": { "sales30Day": 10, "customerUnitPrice": 20, "orderNums30Day": 1, "fansNum": 500, "buyerCooCategories": [] },
+   "pgyInvitationInfo": {},
+   "buyerTag": { "buyerTags": [], "recReasons": [] },
+   "buyerExposureInfo": { "exposureInfos": [] }
+  }
+ ],
+ "tags": {
+  "response": { "success": true },
+  "distributor_tag_map": {
+   "content_category": [{ "first_category": "美妆", "second_category": ["唇妆", "底妆"] }, { "first_category": "服饰", "second_category": [] }],
+   "distribution_category": [{ "first_category": "美妆", "second_category": ["彩妆"] }],
+   "user_design_tag": [{ "first_category": "年龄", "second_category": ["18-24", "25-30", "31-40"] }],
+   "content_tag": [{ "first_category": "风格", "second_category": ["甜美"] }],
+   "buyer_group_tag": [{ "first_category": "人群", "second_category": ["学生"] }],
+   "selected_blogger_tag": [{ "first_category": "精选" }]
+  }
+ },
+ "matching": { "result": { "success": true }, "new_high_value_data": [{ "status": 1, "tab_enum": 3 }, { "status": 0, "tab_enum": 2 }, { "status": 0, "tab_enum": 4 }] },
+ "buyerRow": {
+  "distributor_data_info": {
+   "distributor_id": "BUYER-ID-ZZZ-1",
+   "distributor_name": "BUYER-NAME-ZZZ-1",
+   "red_id": "RED-ID-ZZZ-1",
+   "avatar": "https://avatar.example/ZZZ-1",
+   "sex": 1,
+   "city": "CITY-ZZZ",
+   "fans_num": 1000,
+   "active_fans_rate": 0.12,
+   "avg_live_viewer_num": 30,
+   "live_viewer_num": 90,
+   "max_online_people_num": 12,
+   "avg_sale_amount": "1234",
+   "avg_sale_amount_value": 1234,
+   "atv": "56",
+   "cooperative_brand_agmv": "0",
+   "max_klive_seller_real_income_amt": "0",
+   "distribution_live_num": 4,
+   "live_day_cnt": 5,
+   "bcoo_order_cnt": 6,
+   "note_engage_median": 7,
+   "note_read_median_num": 8,
+   "buyer_tag": ["TAG-ZZZ"],
+   "buyer_activity": [],
+   "buyer_business_tags": [],
+   "content_category": ["服饰"],
+   "content_categorys": ["服饰"],
+   "distribution_category": [{ "first_category": "服饰", "second_category": ["连衣裙"] }],
+   "cooperate_grass_blogger": false,
+   "note_base_infos": [{ "note_id": "note-ZZZ-1", "note_cover": "https://img.example/note-ZZZ-1.png", "note_type": "normal" }],
+   "live_base_info": { "live_id": "live-ZZZ-1", "image_url": "https://img.example/live-ZZZ-1.png" },
+   "req_id": "req-1"
+  },
+  "distributor_extra_info": {
+   "buyer_bar_list": [],
+   "grade": 2,
+   "is_seller_visibility": true,
+   "telephone": "TEL-ZZZ-1",
+   "willing_category": ["服饰"],
+   "willing_commsion": "20"
+  },
+  "invitation_info": {
+   "invitation_id": "inv-ZZZ-1",
+   "product_list": [],
+   "seller_invitation_permission_type": 1,
+   "support_pure_commission": true,
+   "uninvitable_reason": ""
+  },
+  "is_star": false,
+  "show_data": true
+ },
+ "sampleCount": { "reviewing_count": 0, "delivering_count": 0, "fulfilling_count": 0, "finish_count": 0, "violate_count": 0, "cancel_count": 0, "wait_return_count": 0 },
+ "reviewing": { "response": { "success": true }, "reviewing": [0, 0, 0] },
+ "sampleListEmpty": { "total_count": 0 },
+ "updateTime": { "update_time_map": { "PROMOTE_BOARD": "2026-10-07" } },
+ "overview": {
+  "sell_anchor_uv": 1,
+  "deal_pkg_cnt": 1,
+  "deal_pkg_uv": 1,
+  "add_cart_cnt": 0,
+  "user_real_pay_amount": 90.5,
+  "seller_commission_amount": 15,
+  "deal_sku_cnt": 1,
+  "seller_real_income_amount": 100,
+  "sale_return_total_amount": 0,
+  "carrying_total_amount": 100,
+  "return_total_amount": 0,
+  "live_anchor_cnt": 0
+ },
+ "anchorRow": {
+  "anchor_id": "ANCHOR-ID-ZZZ",
+  "anchor_nickname": "ANCHOR-NAME-ZZZ",
+  "anchor_avatar": "https://avatar.example/anchor-ZZZ",
+  "red_id": "ANCHOR-RED-ZZZ",
+  "live_cnt": 1,
+  "live_item_cnt": 2,
+  "live_item_impression_num": 30,
+  "live_item_view_num": 10,
+  "add_cart_cnt": 0,
+  "deal_pkg_cnt": 1,
+  "deal_pkg_uv": 1,
+  "live_anchor_cnt": 0,
+  "sell_anchor_live_cnt": 0,
+  "sell_contract_cnt": 1,
+  "min_sku_price": 100,
+  "max_sku_price": 100,
+  "seller_real_income_amount": 100,
+  "carrying_total_amount": 100,
+  "seller_commission_amount": 15,
+  "seller_rate": 0
+ },
+ "orderRow": {
+  "package_id": "P-ZZZ-0001",
+  "order_id": "",
+  "sku_id": "sku-001",
+  "sku_name": "SKU-NAME-ZZZ-1",
+  "sku_price": 100,
+  "sku_num": 1,
+  "sku_url": "https://img.example/sku-ZZZ-1.png",
+  "pay_time": "2026-10-07 10:20:30",
+  "order_package_status": "待配货",
+  "plan_type": "买手合作",
+  "source_type": "直播",
+  "seller_real_income_amount": 100,
+  "user_real_pay_amount": 90.5,
+  "carrying_total_amount": 100,
+  "seller_commission_amount": 15,
+  "return_total_amount": 0,
+  "sale_return_total_amount": 0,
+  "seller_rate": 0.15,
+  "anchor_id": "ANCHOR-ID-ZZZ",
+  "anchor_nickname": "ANCHOR-NAME-ZZZ",
+  "anchor_avatar": "https://avatar.example/anchor-ZZZ",
+  "red_id": "ANCHOR-RED-ZZZ",
+  "seller_id": "SELLER-ID-ZZZ"
+ }
+}

@@ -1,0 +1,675 @@
+{
+ "_note": "模块范围与待办，不是实现或线上验证证据。菜单归属按 menuGroups，命令归属按 feature-status.commands.module；所有新增菜单组、命令模块都必须归类。状态与证据仍只维护 feature-status.json / VALIDATION.md。",
+ "modules": [
+  {
+   "id": "home",
+   "name": "首页",
+   "menuGroups": [
+    "首页"
+   ],
+   "commandModules": [
+    "首页"
+   ],
+   "readTargets": "菜单导航、实时经营指标与近 1/7/30 日关键数据（home）、首页待办（home）、经营建议（home）、消息中心每组最新一条与未读数（home）",
+   "writeTargets": "暂无写入目标",
+   "next": "已做（只读）：home（第十八轮，见 VALIDATION §三十二）。关键数据近 1/7/30 日与数据中心总览同窗口逐项相同（24/24）、实时今日 13/13，可提现余额、待发货、待售后与货款资金、订单、售后计数一致；关键数据的两个接口强制 XYS 签名，只走页面传输，待办 / 建议 / 消息可 HTTP。待做：消息中心完整列表与分类（open/message/v2/msgs 与 categories，不用读消息的接口，它们会标记已读）；平台活动卡、新帆计划任务、优质商家权益（query_quality_merchant_type）、首页横幅。不做：点开卡片、标记已读、关闭弹窗、领取奖励。违规待处理的数与店铺体检页的对账待店铺体检命令做出之后。 第二批（第二十轮，VALIDATION §三十四 F17）：home-extras（平台活动 / 横幅 / 新帆计划 / 商家权益 / 入驻与引导 / 优秀账号榜）与 home-notices（重要消息）已做；`/edith/api/seller/*` 的四个读与榜单列表强制 XYS，HTTP 被拒、只走页面。壳的请求（get_shop_score、query_pop_window、deliver/resource/data、pagekeyword、mio、list_quick_point）的页面代码不在已下载的 bundle 里，用途没确认、不登记；要取 jarvis 壳的主分块再说。 第四批 S7（第二十轮）：激励中心 `incentive-center`（流量卡、激励效果 1 / 7 / 30 日整北京日止于昨天、领用账号个数、激励活动任务卡）与店铺工具 `seller-tools`（工具卡、资质编码映射、博主合作开通权限）已读；这三张页面不在千帆菜单里，命令挂在 `Ark_Home`。**页面自己会写**：激励中心选了领用账号后自动 POST `incentive/save_default_reward_acount`（读到默认账号放进下拉时同样触发，加载即写、幂等）与任务卡的「领取」都不登记不发；`list_reward_accounts` 是店铺自己的 C 端账号（昵称、用户 ID、头像），不是收款身份，默认只给个数；账号博主合作 `permitted: false`，通过之后的流程在 pgy.xiaohongshu.com（站点表之外）。没读到的：非零的流量卡张数与效果值文本、可领取的任务卡行、默认领用账号、`permitted: true` 之后的整条博主流程、店铺信息页（`/app-seller/shop-info`）。"
+  },
+  {
+   "id": "items",
+   "name": "商品",
+   "menuGroups": [
+    "商品"
+   ],
+   "commandModules": [
+    "商品"
+   ],
+   "readTargets": "商品列表与详情、一张表看全部在售商品（overview-products：商品管理 × 数据中心商品排行 × 笔记数，只调 items 与 item-data）、SKU 与库存（库存管理的普通/渠道/活动库存有 stock 命令；库存设置与记录有 stock-settings、stock-log；仓库管理与优先级有 warehouses）、商品机会（item-opportunity）、评价管理（reviews）、素材（material）、批量操作记录与异步任务状态（task-history）、精选 / 讲解笔记（item-notes）；商品工具与出海入口只探查了入口",
+   "writeTargets": "已做并经书面约定做过真实验证（第十九轮，见 VALIDATION §三十三）：库存调整（`stock-adjust`）、改价（`item-price`：售卖价与市场价可设，清除市场价平台不生效）、上下架（`item-shelf`）、低库存提醒与库存回补（`stock-alarm-set`、`stock-rollback-set`）、评价回复模板的增改删（`review-template`，常设授权）。已做（离线，没发过真实写，第二十轮第三批 `item-delete` 删除不可恢复、`item-member-price`、`item-logistics` 物流模板与发货时间 / 运费模板，真实只读 `--read-current` 已验证）。草稿（`product-draft`，常设授权做过真实新建 → 修改 → 删除）、商品模板（`product-template`）、精选 / 讲解笔记（`item-note-set`，离线）已做。第四批 W17 已做（离线，对真实账号整条只读跑到发送前）：解除仓库绑定（`stock-unbind`，买家可见、没有撤销）、清空库存（`stock-clear`，只做单行同步形式、多仓必须明说仓库）、自建仓库新建 / 编辑 / 配送地区（`warehouse-set`，**新建后删不掉、编码不能改**）、仓库优先级（`warehouse-priority`，只能调顺序）、导入渠道品（`channel-copy`，异步、不幂等、没有删除渠道品的命令）。第二十三轮已做，2026-10-19 经书面约定 W42 与 W43 做过真实验证（创建 `--shelf off` / `--shelf on`、改标题、改短标题、改售价、三个 SKU 的主商品、删除，VALIDATION F64 与 F66；违禁词驳回与创建配额没有验证）：渠道商品的创建 / 改 / 删——写 `channel-item`（由主商品新建并调整商品标题 / 导购短标题 / 售价、改这三项、删除即 `item-delete --channel`；创建不幂等、买家可见、删除不可恢复，只走页面传输）与读 `channel-items`（列表、一个渠道商品、主商品的渠道视角）。第五批 W20 已做（离线，对真实账号整条跑到发送前）：评价批量回复（review-reply-batch，至多 10 条自设、每条要有文字）、评价申诉工单（review-appeal，模板驱动、签 ark-app-item、工单内容读不回所以最多 ACCEPTED_UNVERIFIED）、晒单笔记置顶 / 精选（review-note-ops；本账号 NOTE_MATERIAL 为 true，页面已下线这两项，命令 STATE_CONFLICT，真实写没有对象）。读完规格、没做命令：取消赠品、尺码表、Excel 导入、发布与整表编辑、批量清空库存的异步形式、库存 Excel 批量调整、笔记申诉与证据上传。规划：以上按风险逐项约定",
+   "next": "库存：普通与渠道库存已读并与商品列表对账；库存设置（低库存提醒、回补策略）与变更记录（页面与 HTTP 一致，日志的运行合计与最新库存逐条核对）已读；仓库管理与优先级已读但账号没有自建仓库，列表为空、行结构未验证。账号缺数据的保留待验证：活动库存（行结构、活动筛选、channel_type ACTIVITY 的日志）、多仓与阶梯库存口径、变更记录的 1000 条上限、独立库存渠道 SKU 的日志、低库存筛选在提醒开启且阈值非 0 时的口径。缺口（登记，不做）：库存明细与流水导出（export_*，会生成文件，不当作纯读）、批量调整与清空（写）、库存调整弹窗里读分仓库存（query_stock_by_warehouse）、商品页缺货商品数横幅（getout_of_inventory_item）、类目筛选（需类目树与层级）、优惠券覆盖商品的 SKU 查询（product/search_sku 是商品侧通用 SKU 检索，不属库存管理）。评价管理已读（reviews，第十八轮，见 VALIDATION §三十二）：待处理卡片、分级与回复计数、评价列表与全部筛选逐行核验、近 90 天评价与近 30 天晒单两个数据块；回复、申诉、置顶、精选与回复模板的增删改是写，不做；账号的评价都没有回复、图片、标签、追评、申诉和互动，这些字段的行结构（回复内容、追评、申诉进度）未验证，只验证了计数为 0 的情形。第二十轮：商品机会（item-opportunity：市场榜、热门趋势、热门款、商机列表、我的报名；页面另有奖励申领等写，不登记）、素材（material：直播切片与精选笔记两个页签的在售商品列表与筛选）、批量操作记录（task-history：异步批量写的读回依据）已读；商品工具是工具集合页（加载只有壳的请求），出海领航账号停在协议页（签署是写），都没有命令。列表已对账，不能代表详情下全部字段已核验。 第二批（第二十轮，F16）：item-skus（规格视图，强制 XYS 只走页面）、item-config（商品页店铺级读取）、publish-rule（类目发布规则）已做；get_skus_by_item_ids 每个请求至多 10 个商品 ID（item 命令已改）。账号全是普通商品 / 普通库存 / 无赠品，赠品、组合品、多包、多仓、预售的非空行没见过。"
+  },
+  {
+   "id": "content",
+   "name": "内容",
+   "menuGroups": [
+    "内容"
+   ],
+   "commandModules": [
+    "内容"
+   ],
+   "readTargets": "买点洞察（demand-insight：类目树、需求列表、需求详情、关联笔记、本店商品）、搜索运营（search-ops：店铺 7 日搜索数据块、字典与类目、热词列表、词的抽屉）；笔记与直播分析归数据中心",
+   "writeTargets": "不做：智能创作笔记（生成与发布）、两个页面上的关注 / 收藏 / 导出一类动作；真实操作逐项约定",
+   "next": "已做（只读，第二十轮，VALIDATION §三十四 F4、F5）：demand-insight 与 search-ops，页面与 HTTP 逐项一致，筛选在真实行上逐行核验。缺口：买点洞察的人群详情抽屉（三个读要点击、请求带卖家与用户 ID）、搜索运营热门商品抽屉的行结构（账号答空）、多页真实翻页与 pageSource 的其它取值、--own-notes 的筛选效果、会话文件加不可达调试端口的独立运行；一次 capture --click 可把抽屉接口从页面代码升到抓包证据。"
+  },
+  {
+   "id": "users",
+   "name": "用户",
+   "menuGroups": [
+    "用户"
+   ],
+   "commandModules": [
+    "用户"
+   ],
+   "readTargets": "用户资产、购物粉丝团、群聊管理与运营、群用户、人群运营、运营计划、短信与私信配置",
+   "writeTargets": "已做（第十九轮，常设授权下做过真实验证）：自定义人群的新建与删除（`custom-crowd`，只是一条保存的规则，不触达买家）。第四批 W18 已做（离线，对真实账号整条跑到发送前）：短信模板新建 / 删除（sms-template：新建待平台审核、**删除只对已拒绝的模板**，通过审核的删不掉）、人群画像生成（crowd-insight：只对自定义人群，约 10 分钟）、官方老客一档编辑（crowd-old-customer：**本账号的官方人群是五个用户资产类型、没有 ableEdit 与 overrideCrowdId，页面「编辑」置灰，命令对这个账号 STATE_CONFLICT**）。第四批 W19 已做（离线，对真实账号整条跑到发送前）：运营计划新建 / 终止（operation-plan：**给人群里每个成员发短信、按「人数 × 条数 × 0.03 元」记下月账单，人数与条数读不到就 STATE_CONFLICT、不估数**；发出后页面没法撤回，只有「初始化」状态能终止）、购物粉丝团的早鸟购 / 专属折扣 / 入团券 / 升级券 / 专享券 / 自动续期与到期提醒 / 改名 / 亲密度任务（fan-group-write 十个动作，读 fan-group-items；**账号的新购物粉丝团没有开启，写命令对它 STATE_CONFLICT**）。不做：创建粉丝群（公开群、没有删除调用、体里带账号 sns 用户 ID、效果在另一个主机）、限时满返（商家按红包分担、规格没读到封顶）、`sms_test_send`（真实发短信，永不调用）、`switch_type` 的切换形态（读守卫只放行 `is_query: true`）；买家信息解密不纳入",
+   "next": "已做（只读）：用户资产（user-assets）、购物粉丝团（fan-group）、人群运营（crowds）、运营计划（operation-plans）、短信模板（sms-templates），见 VALIDATION §三十一。待做：群聊管理、群聊运营、群用户管理与私信组件（接口在 edith.xiaohongshu.com，先做跨主机支持：站点表、页面跨源请求带凭据、HTTP 下的 Cookie 作用域、读守卫；群成员是个人信息，默认不输出）；短信扣费记录（请求带卖家 ID）；用户资产的投放口径与人群画像。建群、群消息、人群与计划的新建、短信发送与模板编辑不纳入"
+  },
+  {
+   "id": "marketing",
+   "name": "营销",
+   "menuGroups": [
+    "营销"
+   ],
+   "commandModules": [
+    "营销活动",
+    "优惠券",
+    "营销工具",
+    "优惠风险管理",
+    "价格优惠查询",
+    "营销数据",
+    "混资活动"
+   ],
+   "readTargets": "活动列表、详情、子活动、报名要求、可报名商品与 SKU、已报名商品；我的待办、推荐报名、大促长周期报名（计划详情、协议状态、可报名商品）；优惠券列表（筛选、状态计数、渠道）、模板详情、覆盖商品、效果数据；新版营销工具聚合页的 14 张工具卡片（券类共用券列表，单品特价/满减/赠品、直播间秒杀、晒单有礼各自的列表）；优惠风险；价格优惠查询、营销数据、混资活动",
+   "writeTargets": "已做（离线，没发过真实写）：优惠风险的三种预警设置（pricing-risk-set：全店最低折扣、单个 SKU 红线价、设为无风险 / 恢复预警，第二十轮）；优惠券结束 / 编辑 / 创建（coupon-end、coupon-edit、coupon-create，第二十轮第三批：创建只做店铺通用券 1001 与店铺新人券 48 的满减、整元，编辑做页面 z7 渠道集合去掉粉丝专享券、指定商品券的编辑拒绝，三个创建前校验读已在真实账号读过：两个答 data null 当「没有」）。促销组与直播间秒杀的状态类（promotion-group-state、live-flash-state，第二十轮第四批：单品特价 / 限时抢购的暂停、继续、删除，定金预售结束，直播间秒杀的暂停、继续、删除；长任务，账号没有这类活动所以行结构没见过）。活动报名的后续动作（activity-withdraw、activity-edit、activity-carry）与买贵必赔（price-guarantee：报名 / 自动报名开关 / 退出 / 改价，第二十轮第四批；账号没有已报名行，行结构没见过；`is_enrolled` 与 `search_mgbp_pre_activity_skus` 今天答 500）。活动报名的提交、协议与服务保障的开通、大促长周期托管（activity-enroll、activity-sign、activity-delegate，第二十轮第四批：报名只做选品或只有提报价列的表单类型，命令从不顺手签协议；`--check` 对真实限时特价子活动八个关卡全绿 `WOULD_SEND`，托管因协议未签 `STATE_CONFLICT`）。规划：优惠券复制与其它渠道的创建、各促销工具的创建与编辑；第十九轮已读完规格（券默认无限库存且自动续期、一个创建可带出三个模板；多数促销写是长任务，成功不在 HTTP 应答里），没有做命令。HTTP 写入的门已有（第二十轮，默认关闭），不把命令现在只走 page 当作最终架构",
+   "next": "状态：主要只读能力已实现，仍有待验证缺口。只读缺口：促销/单品特价/满减/赠品/直播间秒杀/晒单有礼/已报名商品/不可报名商品的行结构；我的待办与推荐报名的空答案形状；长周期计划的其他 sceneType（只见 1）；促销作战室页（promotion-war-room：campaign/war/room/info、sub_activity/war-item、tianchi/result/query、bas/cny/*、shoplive/campain/task/list、seller/incentive/list_tasks）见过、未做（账号无数据，等有数据补行结构与筛选逐行核对）；分期免息列表（账号未签协议）；促销组详情 promotion/group/{id}、live-flash/group/{id}、limit_tasks、coupon/data、curve_data 未见真实请求；display_status 3 与 4 的区别、直播秒杀状态枚举、报名商品排序/筛选取值；老版 ark 前端未入接口目录。HTTP 写入（报名、发券、创建促销）需先约定对象与读回规则再做。回填抓包 seenLive。"
+  },
+  {
+   "id": "shop",
+   "name": "店铺",
+   "menuGroups": [
+    "店铺"
+   ],
+   "commandModules": [
+    "店铺"
+   ],
+   "readTargets": "店铺装修（store-decoration：标签状态、分类树、新人券表单读、旧页面三个列表）、店铺体检、举报用户、发货负反馈（shop-health）",
+   "writeTargets": "不做：装修的保存与发布、AI 分类（页面在特定条件下打开分类页签就会自己发 classification/ai/button，所以任何点击式探查都不能碰这个页签）、违规的标记已读 / 申诉 / 整改反馈 / 确认处罚、举报提交、解除拉黑；逐项约定",
+   "next": "已做（只读，第二十轮，VALIDATION §三十四 F3、F7）：shop-health 与 store-decoration，页面与 HTTP 一致。账号为空、行结构没见过：举报单、黑名单、问题商品、奖励商品、经营建议、装修的分类 / 系列 / 专题；名字像读的写（ark/violation/read_mark、violation/punish）不登记。"
+  },
+  {
+   "id": "buyers",
+   "name": "买手",
+   "menuGroups": [
+    "买手"
+   ],
+   "commandModules": [
+    "买手"
+   ],
+   "readTargets": "商品合作、买手广场、合作管理、买手数据",
+   "writeTargets": "第二十二轮已做（离线，对真实账号整条只读跑到发送前；没发过真实写）：定向计划的增删改查——写 `direct-plan`（创建 / 改基础信息 / 终止 / 删除计划组，添加 / 改佣金率 / 删除商品；佣金是商家承担、对买手有约束力的承诺，创建只答 task_id、跟任务后按名字读回；终止不可撤销）与读 `direct-plans`（计划组列表、一个计划组与它的商品佣金、任务、买手搜索）。传输：ark-distribution 是 md5 应用，七个写各自要一次 HTTP 验收（--http-acceptance），验收前只走页面。不做：专属券、锁价锁库存、口播亮点、运费宝、Excel 导入、save_seller_view_to_expire_group；通用计划的开启 / 编辑 / 关闭、样品审核、邀约、联系方式仍不做",
+   "next": "已做（只读）：买手合作四页的命令 buyer-coop（商品合作、买手广场、合作管理、买手数据；第二十轮，VALIDATION §三十四 F13）与定向计划的读 direct-plans（第二十二轮）。已做（写，离线）：direct-plan。待做：定向计划的真实验证（要书面约定买手、商品、佣金率与窗口）与 HTTP 验收；选品转化标签（页面点击后才发的读）、店铺通用计划行与样品订单行（账号没有）、--session-file 独立运行；样品审核、邀约、联系方式、优惠券一律不做（逐项约定后再议）。顶栏蒲公英站点单列范围外，不能算本站已覆盖。"
+  },
+  {
+   "id": "ads",
+   "name": "推广（乘风）",
+   "menuGroups": [
+    "推广"
+   ],
+   "commandModules": [
+    "乘风推广"
+   ],
+   "readTargets": "账户、新客建议、投放笔记、计划列表与详情、整体概览、简单投、标准投报表、推广工具",
+   "writeTargets": "已实现未真实写入：新建、暂停、恢复、删除，执行当前仅支持 page；HTTP 写入尚未验收且被命令拒绝。计划编辑（`campaign-edit`，第二十轮第三批，离线 + 只放行读的整条跑过，账号没有计划所以列表行与六个写的应答都没见过）：日预算、简单投 ROI（**计入赔付规则限制的出价次数，不可复原**）、新客快投、智能优惠券，标准投的投放日期与重命名；标准投的 ROI 与新客快投、旧 ROI 弹窗、整单编辑（`r2/ad/edit`、`ad/edit`）、账户级预算与钱包（永不实现）没做。**2026-10-14**：全域推广新建加了 `--auto-notes`（读推荐笔记）、`--pause-after-create`（应答点名计划后补发一次暂停）、`--note-id`（手选笔记，`enableManualSelectNote: 1`，配读命令 `ad-notes` 列出账号可选的笔记及其关联商品）；标准投创建（`standard-create`，商品推广×日常销售 / 笔记加热、托管通投；离线 + 整条只读跑到发送前，账号没有笔记所以停在 `note/batch_note` 答空）已做；**账号没有任何笔记（推荐 / 选择器 / 商品笔记数都是 0），页面自己也不让建，真实上架要等账号里有一件商品挂上笔记** **批量暂停（`campaign-batch-status`，2026-10-20 离线交付，2026-10-21 起一个计划的请求经真实验证；一个请求里有两个以上计划没验证）**：推广管理批量条的「暂停」——一个进程跑完整批，在跑的计划按每组至多 10 个、一个请求发出，每个计划逐个读回，一组不全成功不终止整个运行，批量形态只做暂停。**批量改预算 / ROI（`campaign-batch-edit`，2026-10-20 离线交付，2026-10-21 起一个计划的请求经真实验证；一个请求里有两个以上计划没验证）**：推广管理批量条的两个批量——一个进程跑完整批，计划列表 / 特性开关各读一次、每个计划读一次详情，需要改的按每组至多 10 个、一个请求发出（`campaign/update/budget` 的 budgetList、`update/bid_v2` 的 campaignList），每组写完逐个读回，任何一组不是全部读回成功就停；`--plan` 只读判定；登记 `ad.campaign.budget.batch_set` / `ad.campaign.bid.batch_set`，直连 HTTP 另行验收。",
+   "next": "补真实计划与非零报表、标准投详情、素材读回；首次真实写入另行约定对象和预算。HTTP 写入作为后续传输能力单列验收：签名、请求体、只发一次、异常后的读回、逐字段核验及复原；当前拒绝不代表平台禁止 HTTP。删除核验需已删除列表正面证据，不能仅看原列表消失。"
+  },
+  {
+   "id": "orders",
+   "name": "订单",
+   "menuGroups": [
+    "订单"
+   ],
+   "commandModules": [
+    "订单"
+   ],
+   "readTargets": "订单列表与详情、状态计数、发货管理、物流异常、订单工具、电子面单、发货异常",
+   "writeTargets": "已做（离线，没发过真实写）：订单备注 / 插旗（order-mark，第十九轮）、修改运单与取消取件（order-express-set、pickup-cancel，第二十轮，买家可见，真实验证逐单约定）、自己联系物流的发货（order-ship：整单 / 拆包 / 无物流发货，第二十轮第三批，没有撤销发货，`--check` 与 `tools/dry-execute.mjs` 已对真实订单跑到发送前）；第四批 W14 已做（离线）：虚拟充值发货（order-ship-virtual）、合并发货（order-ship-merge：恰为平台列出的一整组）、在线寄件整单 / 拆单 / 合并（order-ship-online：服务 / 日 / 时段 / 重量对平台此刻的报价逐项核对，叫快递员上门、运费揽收后从店铺余额扣）、补发（order-supplement：驼峰体）、取消并重发（order-reship），对真实待发货订单整条跑到服务读 / 发送前，账号没有合并组、寄件单、虚拟订单与可补发订单；规格已读、没做：改价、改地址、QIC / Excel 批量发货、发货协商、小额打款（动店铺余额，资金动作不纳入）等",
+   "next": "订单列表与详情、发货管理（在线发货、自行联系标签）、发货异常、物流异常、电子面单申请页已读（第十二轮，VALIDATION §二十六）；状态码名称表已补（页面标签分组＋行自带 statusDesc）；金额单位是元（§二十五）。缺口：面单发货、手动发货标签（工单列表，账号无数据、行结构未知）、订单工具页（加载时没有读取接口；报表与导出是写文件类）、物流异常九种类型只见一种、发货异常缺货类型与进行中订单无实例、已申请电子面单快递公司行结构、上门取件费用预估（是报价请求，不是读）、订单页 bill-type 头对有打单来源的订单是否有影响（本账号无差别）。发货、打印、合并发货、取件、标记为已处理、申报、导出等写入都不做，真实操作逐项约定。默认隐藏买家个人信息。 第二批（第二十轮，F18）：freight-insurance（运费险）、fulfillment-programs（安心购 / 假一赔四 / 极速退款 / 现货激励）、logistics-tools（运费策略 / 模板 / 地址库 / 物流模板）已做，页面与 HTTP 逐项相同；运费宝 / 安心购 / 假一赔四页面由第四个订单前端 `fulfillmentserviceark` 承载（第二十轮 F20：档案、bundle 与接口目录已补）；第四批 S6 读完页面代码做了 `freight-service`（运费宝页）、`guarantee-programs`（假一赔四、坏损包赔、正品保障条款、消费者权益；**安心购页只渲染「业务已下线」、不发请求**）、`micro-remittance`（小额打款开关，售后前端），页面与 HTTP 逐项相同；没读过的：保单记录与已加入活动的行、年框字段、开通前检查失败码 510 / 511 / 512 的真实应答（账号没开通运费宝）。极速退款的两个接口在四个订单前端的共用模块里，承载它的页面未确认。"
+  },
+  {
+   "id": "aftersale",
+   "name": "售后",
+   "menuGroups": [
+    "售后"
+   ],
+   "commandModules": [
+    "售后"
+   ],
+   "readTargets": "售后工作台（列表、详情、状态标签与订单关联已有 aftersales、aftersale）、退货物流轨迹、原因与状态字典、服务指标、投诉纠纷（我被投诉、售后纠纷）",
+   "writeTargets": "已做（离线，没发过真实写）：延长处理时间（aftersale-delay：仅退款的 handle 与待收货的 receive，第二十轮）、同意（aftersale-agree：三种退款动钱不可撤回、同意退货给退回地址）与拒绝（aftersale-reject：要凭证图片的原因不支持，平台二次确认只报告），第二十轮第三批；账号 19 个售后单全部已完成或已取消，按钮形状仍只来自页面代码；换货收发货与代填运单（aftersale-exchange）、自动类五种（aftersale-auto：物流签收自动退、直接退款、省心拦截退、拦拒自动退、自动拒绝）、快递拦截（aftersale-intercept，只发 create，`validate` 不登记）已做（离线，第二十轮第四批，对 19 个已完成单整条跑过，按钮真实形状没见过）；协商（aftersale-negotiate）、举证 / 留言（aftersale-evidence）、运费报销（aftersale-freight-claim：只有同意发送，修改与拒绝要凭证图片 → 一律拒绝）、申诉（aftersale-appeal：本账号灰度走仲裁页，站内申诉不存在）、助手策略启用 / 停用 / 删除（aftersale-assistant-set）已做（离线，第四批 W16，整条只读跑过）；**2026-10-14 账号出现第一个进行中的售后单（待商家审核的退货退款）**，同意退货路径整条跑到发送前、协商被平台置灰（多商品订单暂不支持协商工具）、拒绝的 7 个原因全部要凭证图片、延期与举证无按钮——真实按钮与表单形状第一次与页面代码对上；规格已读、没做：凭证图片上传（拒绝实际不可用）、助手策略的新建与修改、批量与一键动作一律不碰；退款、举证与纠纷提交需逐项约定",
+   "next": "列表与详情已读，页面与 HTTP 一致，与订单双向对账，个人信息默认不输出；第十二轮补退货物流轨迹（aftersale-tracking，16 单逐个读过）、退货原因字典（平台忽略页面发的 return_types，在行上应用）、状态字典、服务指标（aftersale-indicators，同行排名是推断的）与投诉纠纷两页（disputes：账号在所有页签下都没有工单，行结构与筛选效果待验证）。账号无实例、行为待验证：换货、已发货仅退款、平台介入中、待商家举证、快递拦截、极速退款、催处理、页大小上限；工单的行结构与筛选、诊断建议的条目。缺口：单个售后单的纠纷记录（after-sale/arbitrate/<id>/list）、运费凭证与运费报销、举证照片、快递公司字典、工单详情（cs/ticket/detail）、申请时间筛选的取值格式；所有处理类写入（审核、同意、拒绝、协商、转交、快递拦截、工单处理与创建、举证上传）不做，需逐项约定。 第二批（第二十轮，F19）：aftersale-assistant（售后助手）、aftersale-negotiation（拒绝 / 协商）、aftersale-arbitration（纠纷 / 举证 / 运费报销 / 运费险 / 拦截日志）已做，19 个售后单逐个读、页面与 HTTP 逐项相同；账号没有进行中的售后单，场景 / 推荐 / 纠纷 / 举证配置的行结构没见过。小额打款记录（compensations，资金页面、不在账号菜单）没读。"
+  },
+  {
+   "id": "finance",
+   "name": "资金",
+   "menuGroups": [
+    "资金"
+   ],
+   "commandModules": [
+    "资金"
+   ],
+   "readTargets": "货款资金、店铺保证金、结算账单、国补订单结算；同名结算入口保留各自菜单 code",
+   "writeTargets": "当前只读；充值、支付、提现等资金动作不纳入本期",
+   "next": "已做（只读）：货款资金（funds）、店铺保证金（deposit）、结算账单四个视图（settle-bills：结算明细、待结算、日账单、月度汇总单），与订单、售后、动账明细对账见 VALIDATION §三十。待做：国补订单结算（rfsettlemng，需卖家 ID，账号无数据）、结算账户的入账与提现记录、欠款、保证金退还与变更记录、账单编号筛选与明细时间类型切换、单笔结算明细详情、其他结算单、资金账单；同名两个「结算账单」入口按菜单 code 分开（旧入口落在月度汇总单）。提现、充值、绑卡、发票、导出不纳入"
+  },
+  {
+   "id": "data",
+   "name": "数据中心",
+   "menuGroups": [
+    "数据",
+    "数据中心"
+   ],
+   "commandModules": [
+    "数据中心"
+   ],
+   "readTargets": "总览；商品、流量、类目；笔记；直播；交易、退款与订单；搜索；市集；店铺与群聊；评价、售后、物流、客服；市场；营销；帮助与下载（下载记录、指标注释）",
+   "writeTargets": "暂无业务写入目标；报表导出任务是否改变平台状态需单独确认",
+   "next": "第十三、十四轮：27 个菜单入口都有具名命令。第十三轮：交易（成交分析、账号分析、买手数据、订单明细、退款分析两种口径）、流量、搜索、服务（trade-data、traffic-data、search-data、service-data），下载记录与指标注释；第十四轮：商品（类目分析、实时商品）、笔记（我的笔记、买手笔记、笔记蓝链）、直播（场次、分析、主播）、市集、店铺（主页、群聊）、市场（goods-data、note-data、live-data、fair-data、store-data、market-data），以及 --check-missing（全零趋势行逐日读汇总，两种零都真实存在）。每块写明统计日期与窗口、北京时区、单位及来源、比较周期、缺失与零，与页面自己的应答逐块对账、页面与 HTTP 一致、独立运行。第十五轮：总览与商品总览（shop-data、item-data）按同一标准重做（服务雷达的聚合请求、实时卡片「昨日」是昨天全天、商品排行的载体与经营方式逐行核验）。剩余：页面有而没做成选项的筛选（笔记账号与发布时间窗、直播账号类型与按日 / 自然周月、进店来源的来源页与用户类型、市集各载体明细、实时商品规格视图与搜索、直播榜类目与金额区间）；账号无数据、保留待验证：客服数据、直播场次与正在开播、笔记列表与流量来源、买手笔记、群聊成交、市场直播榜的行、主账号主播的流量明细与漏斗、下载记录的行结构、客服周 / 月的比较周期；实时商品金额待有成交的日子同订单对账；ex 比较量的含义；日界线对支付时间没有用账号数据分开。「同行优秀」类块读作基准、标为推断，不据此作判断。"
+  }
+ ],
+ "observations": [
+  {
+   "module": "content",
+   "date": "2026-09-29",
+   "path": "/app-seller/product-demand-insight",
+   "features": [
+    "类目热门趋势与站内买点",
+    "买点解读：具体场景、人群画像、关联卖点",
+    "创作参考：高曝光、高点击、高成交、高互动",
+    "智能创作笔记入口"
+   ],
+   "note": "仅页面读取，未触发生成或发布；人群详情、参考笔记接口及搜索运营另一入口待探查。"
+  },
+  {
+   "module": "shop",
+   "date": "2026-09-29",
+   "path": "/app-violation/violation-manage/list?source=menu",
+   "features": [
+    "店铺体检与违规管理",
+    "违规风险",
+    "负反馈风险",
+    "经营建议",
+    "风险场景、风险影响、处理建议、操作列"
+   ],
+   "note": "默认体检页无风险项；仅确认页面范围，违规详情与处理接口待探查。"
+  },
+  {
+   "module": "home",
+   "date": "2026-09-29",
+   "path": "/app-system/home",
+   "features": [
+    "关键数据与实时/近1日/近7日/近30日切换",
+    "待办事项：发货、售后、违规",
+    "新帆计划、笔记任务与流量卡",
+    "消息中心",
+    "功能/课程/规则搜索",
+    "顶栏服务市场 fuwu.xiaohongshu.com/serviceHome"
+   ],
+   "note": "只记录功能名称，不保存店铺数字。服务市场是本次看到的额外外站入口；新帆计划可能受账号阶段影响。"
+  },
+  {
+   "module": "marketing",
+   "date": "2026-09-29",
+   "path": "/app-promotion/activity",
+   "features": [
+    "活动报名、活动报名管理",
+    "我的待办与推荐报名",
+    "大促长周期报名",
+    "全部活动按类型筛选"
+   ],
+   "note": "看到报名入口但未点击或提交；不能将活动详情命令视为已支持报名管理全部功能。"
+  },
+  {
+   "module": "marketing",
+   "date": "2026-09-29",
+   "path": "/app-promotion/promotion-tools",
+   "features": [
+    "基础优惠券",
+    "单品特价",
+    "店铺新人券",
+    "复购券",
+    "直播间秒杀",
+    "直播间专属券",
+    "定向人群优惠券",
+    "晒单有礼",
+    "达人分销券",
+    "分期免息",
+    "购物车惊喜券",
+    "托管计划入口",
+    "促销工具/优惠券列表、状态与商品/活动/日期筛选",
+    "营销数据、指标配置、新老客与同期对比",
+    "价格优惠查询、优惠风险查询、返回旧版"
+   ],
+   "note": "从侧栏营销工具实际进入此新版路径；旧菜单快照保留 /ark/promotion/portal，不能假定二者功能相同。2026-09-29 第八轮已读到工具目录（mkt/tool_list）并逐卡标明接口：8 种券共用券列表，单品特价与满减/赠品共用 promotion/groups，直播间秒杀、晒单有礼各自独立，分期免息只见协议状态；marketing-tools 命令只对应其中的价格优惠查询页，不代表聚合页。卡片的创建、编辑、启停与配置未做。"
+  },
+  {
+   "module": "marketing",
+   "date": "2026-09-29",
+   "path": "/app-promotion/promotion-tools/coupon/home",
+   "features": [
+    "优惠券创建、管理、数据三个页签",
+    "状态页签计数与渠道/状态/名称/模板 ID/领取时间/用券时间筛选",
+    "行操作：查看、数据、复制",
+    "券管理列表是远程微前端 ark-app-circle"
+   ],
+   "note": "读取了列表、模板详情、覆盖商品与效果数据；未点击创建、复制或结束。POST coupon/templates/v2 是创建接口，读命令不发（读防护）。"
+  },
+  {
+   "module": "marketing",
+   "date": "2026-09-29",
+   "path": "/app-promotion/single-item-special-price/list",
+   "features": [
+    "单品特价列表（promotionark，类型 100）"
+   ],
+   "note": "该账号是空结果，行结构未见，筛选无法逐行核对；未创建或启停。"
+  },
+  {
+   "module": "marketing",
+   "date": "2026-09-29",
+   "path": "/app-promotion/live-seckill/manage",
+   "features": [
+    "直播间秒杀管理列表（promotionark，live-flash/group）"
+   ],
+   "note": "空结果，行结构与状态枚举未见；创建与启停接口（POST live-flash/group、PUT …/active）不发。"
+  },
+  {
+   "module": "marketing",
+   "date": "2026-09-29",
+   "path": "/app-promotion/share/list",
+   "features": [
+    "晒单有礼列表（ark-app-promotion；seller_id 由 seller/info/v2 取得，页码从 0 起）"
+   ],
+   "note": "空结果，行结构未见；未创建或启停。"
+  },
+  {
+   "module": "marketing",
+   "date": "2026-09-29",
+   "path": "/ark/promotion/group/seller_v2/discount、/ark/promotion/group/seller_v2/gift",
+   "features": [
+    "满减/打折与赠品列表（老版 ark 前端，类型 200 + cb_types）"
+   ],
+   "note": "空结果，行结构未见；老版前端的应用名是 ark（launcher 4.1.5-2），接口目录未收录。"
+  },
+  {
+   "module": "marketing",
+   "date": "2026-09-29",
+   "path": "/ark/promotion/fenqi/index/2",
+   "features": [
+    "分期免息协议状态与入口"
+   ],
+   "note": "账号未签协议，页面不出列表，只见协议状态请求；旧的 /ark/api/v1 命名空间信封不同，读命令不使用；不签协议。"
+  },
+  {
+   "module": "marketing",
+   "date": "2026-09-29",
+   "path": "/app-promotion/activity/itemV2/{activityId}/{subActivityId}",
+   "features": [
+    "活动可报名商品（pool-item，分页，报名场景）",
+    "商品 SKU 展开（product_sku）"
+   ],
+   "note": "可报名商品读到真实多页数据；不可报名视图只见空结果；未报名、未提交任何商品。"
+  },
+  {
+   "module": "marketing",
+   "date": "2026-09-29",
+   "path": "/app-promotion/activity/long-term-signup/{planId}",
+   "features": [
+    "大促长周期报名计划：详情与时间线、协议是否已签、可报名商品与 SKU（每页最多 20）"
+   ],
+   "note": "从活动页的「推荐报名」链接进入；未签协议、未报名任何商品；未知计划平台答 ok 无数据。"
+  },
+  {
+   "module": "marketing",
+   "date": "2026-09-29",
+   "path": "/app-promotion/activity/promotion-war-room/double-eleven-2026",
+   "features": [
+    "促销作战室：当前置顶长周期计划、作战室信息、待报名商品，以及天池结果、任务与激励等外部服务的读取"
+   ],
+   "note": "只抓包看到请求、未做命令；其中多数请求属别的后台服务（tianchi、bas/cny、shoplive、seller/incentive），是否纳入千帆范围待确认。"
+  },
+  {
+   "module": "data",
+   "date": "2026-09-29",
+   "path": "/app-promotion/promotion-tools/analysis",
+   "features": [
+    "数据中心下的「营销」页：与营销数据页同一组 mkt 请求（营销总览、工具数据、活动明细、SKU 效果）"
+   ],
+   "note": "请求逐一与 analysis-index 页相同，由 marketing-data 读取；没有独立命令。"
+  },
+  {
+   "module": "marketing",
+   "date": "2026-09-29",
+   "path": "/app-promotion/activity-registeredV2/{subActivityId}",
+   "features": [
+    "已报名商品（search-signup-target）"
+   ],
+   "note": "空结果，行结构未见；未知子活动答空，命令先读子活动核对 ID。"
+  },
+  {
+   "module": "items",
+   "date": "2026-09-29",
+   "path": "/app-item/stock/common",
+   "features": [
+    "普通库存管理",
+    "渠道库存管理",
+    "活动库存管理",
+    "库存回补设置",
+    "仓库管理",
+    "仓库优先级",
+    "低库存提醒、缺货/库存类型/仓库筛选",
+    "批量调整、批量清空、库存明细导出入口"
+   ],
+   "note": "确认普通库存页及其他标签名称，未逐个打开设置或执行库存更改/导出。2026-09-29 第十轮已确认：普通、渠道、活动三个标签共用 POST product/stock/search_sku（不是 product/search_sku），SKU 与库存口径见 VALIDATION §二十四；多仓、阶梯库存账号无实例，口径待确认。"
+  },
+  {
+   "module": "items",
+   "date": "2026-09-29",
+   "path": "/app-item/stock/channel、/app-item/stock/activity、/app-item/stock/backflow",
+   "features": [
+    "渠道库存管理（库存模式：共享/独立）",
+    "活动库存管理（活动状态/类型/信息筛选）",
+    "库存回补设置（灰度：inventory/get_rollback_strategy_gray 决定是否可见，页面读 inventory/query_rollback_strategy）"
+   ],
+   "note": "渠道与活动库存由 stock 命令读取；库存回补设置由 stock-settings 读取（灰度 inGray 在，策略值可读）；未点击任何调整、清空、导出或保存。"
+  },
+  {
+   "module": "users",
+   "date": "2026-09-29",
+   "path": "/app-promotion/user-assets",
+   "features": [
+    "用户资产：按用户类型（新客、复购等）与统计周期看人群规模、趋势、场景与支付信息",
+    "内容来源明细（笔记）",
+    "人群洞察结果"
+   ],
+   "note": "只抓包看过请求形状（crm/user_crowd_*），应答是店铺人群统计，属经营数字，读取命令要默认只给调用方、文档不记数字；未做命令。"
+  },
+  {
+   "module": "users",
+   "date": "2026-09-29",
+   "path": "/app-promotion/shopping-fan-group",
+   "features": [
+    "购物粉丝团：早鸟活动与专属优惠是否可展示、权益入口、是否已切换新粉丝团"
+   ],
+   "note": "只见几个开关类请求（display、benefit/display、switch_type），没有列表；未做命令。"
+  },
+  {
+   "module": "users",
+   "date": "2026-09-29",
+   "path": "/app-circle/crm-crowd-operation",
+   "features": [
+    "人群运营、运营计划、短信管理导航",
+    "官方推荐人群",
+    "自定义人群"
+   ],
+   "note": "仅确认页面与分类；未创建人群、运营计划或发送消息。"
+  },
+  {
+   "module": "buyers",
+   "date": "2026-09-29",
+   "path": "/app-distribution/sample-manage",
+   "features": [
+    "合作管理落到样品管理",
+    "通用券管理",
+    "免费样品、先买后退、优惠买样、申请购买样品",
+    "审核、发货、履约、还样等状态",
+    "批量通过/拒绝入口",
+    "更多功能前往蒲公英的提示"
+   ],
+   "note": "只看默认样品管理页，其他标签内容与接口待探查；跨站功能与千帆站内分别登记。"
+  },
+  {
+   "module": "aftersale",
+   "date": "2026-09-29",
+   "path": "/app-order/aftersale/list",
+   "features": [
+    "售后服务指标",
+    "临期、催处理、平台介入、待举证筛选",
+    "仅退款、退货、换货、商家收货/发货",
+    "快递拦截状态与极速退款",
+    "批量退款/退货/换货/确认收货入口",
+    "导出明细",
+    "售后助手链接 /app-order/auto/aftersale?from=aftersale_list"
+   ],
+   "note": "仅页面查看；批量操作、自动退款/拦截设置、详情及导出均未执行。助手链接已见但未打开。"
+  },
+  {
+   "module": "finance",
+   "date": "2026-09-29",
+   "path": "/app-merchant/third-settle/account",
+   "features": [
+    "店铺余额、微信、支付宝账户",
+    "冻结记录",
+    "欠款记录",
+    "动账明细、提现记录",
+    "时间/资金流向/交易类型/业务编号筛选",
+    "银行卡管理、提现、充值、导出入口"
+   ],
+   "note": "默认页读取；资金动作与银行卡管理不执行。页面自 /app-merchant/third-settle 加载后转到 /account，不把短暂的占位标题当作最终不可访问。"
+  },
+  {
+   "module": "finance",
+   "date": "2026-09-29",
+   "path": "/app-finance/bill/settle",
+   "features": [
+    "结算明细",
+    "日账单",
+    "月度汇总单",
+    "订单结算款与其他服务款",
+    "待结算订单链接 /app-finance/bill/to-settle",
+    "结算详情入口",
+    "订单/商品明细导出",
+    "国补订单结算、切换旧版"
+   ],
+   "note": "页面提示结算明细不包含充值、提现等全部动账，不能直接作账户余额对账依据；各标签、链接详情与导出接口待确认。"
+  },
+  {
+   "module": "data",
+   "date": "2026-09-29",
+   "path": "/app-datacenter/overview",
+   "features": [
+    "数据中心菜单与现有快照分组一致",
+    "经营周报入口",
+    "实时总览、经营数据概览、服务数据概览",
+    "更多指标、自营/带货切换",
+    "下载页面数据、下载全部数据"
+   ],
+   "note": "确认页面及导航，没有逐页验证全部数据块；下载按钮只登记不执行。"
+  },
+  {
+   "module": "data",
+   "date": "2026-09-29",
+   "path": "/app-datacenter/download-center",
+   "features": [
+    "帮助入口实际进入下载中心",
+    "下载记录",
+    "指标注释",
+    "常见问题",
+    "文件名称、创建时间、操作人员、状态、操作列"
+   ],
+   "note": "默认下载记录为空；指标注释与常见问题只看到标签，未执行下载。"
+  },
+  {
+   "module": "items",
+   "date": "2026-09-29",
+   "path": "/app-order/warehouse/manage、/app-order/warehouse/priority",
+   "features": [
+    "仓库管理（自建仓库列表）",
+    "仓库优先级（优先级列表）"
+   ],
+   "note": "页面在 app-order 路由下，前端是 fulfillmentlogisticsark（不是订单前端），两页各只加载一个列表（GET logistics/warehouse/*/list）；账号没有自建仓库，列表为空。新增、编辑、删除、调整优先级等操作未点击。"
+  },
+  {
+   "module": "orders",
+   "date": "2026-09-29",
+   "path": "/app-order/partner/dispatching",
+   "features": [
+    "发货管理：面单发货、手动发货、在线发货、自行联系四个标签",
+    "待发货/临期/已超时角标",
+    "优先发货统计",
+    "合并订单",
+    "上门取件汇总与优惠活动",
+    "批量打单、发货、合并发货（写）"
+   ],
+   "note": "落地到 /app-fulfillment-order/order/shipping/online-send；四个标签各有路由，在线发货与自行联系列订单（场景 20、21），面单发货与手动发货列工单；只读，没有点击任何发货、打印或取件按钮。"
+  },
+  {
+   "module": "orders",
+   "date": "2026-09-29",
+   "path": "/app-order/abnormal/order/package",
+   "features": [
+    "发货异常五张卡片：待处理异常、发货即将超时、已超时未发货-未缺货、已超时未发货-缺货、总罚款金额",
+    "异常订单列表",
+    "申报"
+   ],
+   "note": "卡片与列表是订单列表组件的异常场景（requst_from 15）；只读，未点击申报。"
+  },
+  {
+   "module": "orders",
+   "date": "2026-09-29",
+   "path": "/app-order/abnormal/order/logistics",
+   "features": [
+    "物流异常按类型的计数与列表",
+    "状态、处理状态、类型、快递公司、订单号、运单号、发运时间筛选",
+    "标记为已处理",
+    "导出"
+   ],
+   "note": "九种异常类型与时限表来自页面接口；只读，未点击标记或导出。"
+  },
+  {
+   "module": "orders",
+   "date": "2026-09-29",
+   "path": "/app-order/waybill/apply",
+   "features": [
+    "电子面单开通状态与模板",
+    "已申请的快递公司",
+    "可申请的快递公司字典",
+    "申请与授权（写）"
+   ],
+   "note": "新版电子面单店铺的请求带 bill-type: xhs 头；只读，未点击申请。"
+  },
+  {
+   "module": "orders",
+   "date": "2026-09-29",
+   "path": "/app-order/report/list",
+   "features": [
+    "订单工具：报表与导出"
+   ],
+   "note": "加载时没有可读的数据接口；点击后才生成文件的操作未做。"
+  },
+  {
+   "module": "aftersale",
+   "date": "2026-09-29",
+   "path": "/app-merchant/cs/appeal/list",
+   "features": [
+    "我被投诉：待处理、已处理、平台处理三个页签",
+    "筛选：订单号、工单号、申请时间、投诉原因、投诉状态",
+    "各页签的规则说明文字",
+    "工单详情与处理（写）"
+   ],
+   "note": "前端 app-merchant-ticket；只读，未点击任何工单；账号在三个页签下都没有工单。"
+  },
+  {
+   "module": "aftersale",
+   "date": "2026-09-29",
+   "path": "/app-merchant/cs/arbitration/list",
+   "features": [
+    "售后纠纷：待处理、已处理、平台处理三个页签",
+    "筛选：订单号、工单号、售后单号、处理状态、申请时间",
+    "纠纷单举证与处理（写）"
+   ],
+   "note": "与我被投诉同一前端与同一列表接口，searchType 不同；只读；账号没有纠纷单。"
+  },
+  {
+   "module": "aftersale",
+   "date": "2026-09-29",
+   "path": "/app-order/aftersale/detail",
+   "features": [
+    "售后详情：状态与进度、退款与审核信息",
+    "退货物流轨迹",
+    "举证照片与运费凭证",
+    "该售后单的纠纷记录",
+    "协商场景模板",
+    "运费险与运费报销",
+    "审核、同意、拒绝、协商、拦截（写）"
+   ],
+   "note": "详情命令（第十一轮）之外，本轮读了物流轨迹；其余只读接口多为空或含用户上传内容，未做；没有点击任何操作按钮。"
+  },
+  {
+   "module": "data",
+   "date": "2026-09-29",
+   "path": "/app-datacenter/download-center",
+   "features": [
+    "下载记录（导出文件列表：文件名、创建时间、操作人、状态、下载）",
+    "指标注释（指标词典：标题、模块、说明）",
+    "常见问题（外链）"
+   ],
+   "note": "只读已有记录与说明，没有点击导出或下载；账号没有下载记录，行结构来自页面代码。"
+  },
+  {
+   "module": "data",
+   "date": "2026-09-29",
+   "path": "/app-datacenter/customer-data",
+   "features": [
+    "客服总览（按周或月）与趋势",
+    "客服行业优秀趋势（同行优秀基准）",
+    "会话列表、评价标签、客服人员"
+   ],
+   "note": "账号没有客服数据；周 / 月的比较周期未核对；会话列表与客服人员含个人信息，默认不输出。"
+  }
+ ],
+ "shared": [
+  {
+   "name": "站点与环境",
+   "commands": [
+    "sites",
+    "doctor"
+   ],
+   "scope": "站点表、环境诊断、登录与调试端口状态"
+  },
+  {
+   "name": "接口探查与签名",
+   "commands": [
+    "endpoints",
+    "api",
+    "probe",
+    "sign-check",
+    "capture",
+    "sign-audit"
+   ],
+   "scope": "按档案判断实际签名头、接口目录与漂移检测；sign-check 不把相同失败当作免签名成功，首次登录/风控/无应答时停止第二次请求（第七轮，VALIDATION §二十一），且执行前先过读守卫、--read-only 不能放行已知创建接口；probe 是受读守卫保护的只读探查入口（GET 或登记过的查询型 POST，页面与 HTTP 两条传输，其余发送前拒绝），api 是通用读写工具、不受读守卫保护，不能当作只读探查入口；通用调用不代表对应业务功能已验收（第九轮，VALIDATION §二十三）；sign-audit 把每个签名档案的落地页逐个重抓并比对（一条命令代替逐个 capture），区分「只有版本变」与「算法变了」，没看到该应用自己的请求算未覆盖而不是通过（第二十轮：发版频繁，一次发现 3 个应用升了版本）"
+  },
+  {
+   "name": "写入登记与守卫",
+   "commands": [
+    "writes"
+   ],
+   "scope": "写命令只能发 src/write-guard.mjs 里登记的请求（方法、路径、页面的体键与体形），发送前核对，未登记的写发送前拒绝（第十九轮）；登记表同时是「本工具能改什么」的地图：影响范围、撤销方式、读回命令、证据、是否做过真实验证；writes 命令（本地）列出它"
+  },
+  {
+   "name": "会话与传输",
+   "commands": [
+    "session-export"
+   ],
+   "scope": "读命令支持 HTTP，营销读命令已用有效会话文件＋不可达调试端口验证独立运行、无静默回退浏览器（第八轮，VALIDATION §二十二）；trial-create/campaign-status 执行目前实现只走 page，这是当前实现限制，不是最终架构：HTTP 写入是后续单独验收项（签名、请求体、只发一次、异常后先读回、逐字段核验、复原），未验收前不做；会话文件/env/CDP 来源，分别记录发送位置、签名依赖、会话依赖及登录过期"
+  },
+  {
+   "name": "结果与核验",
+   "commands": [],
+   "scope": "应答信封、退出码、分页与结构校验；现有分页读取逐页强制校验总数，仅已确认无总数的接口可显式 totalless；读防护：读命令只发 GET 或已登记的查询型 POST，创建/编辑/结束类请求发送前拒绝（src/read-guard.mjs，第八轮）；按 ID 核对、只发一次、写后读回与无法核验字段（第七轮，VALIDATION §二十一）"
+  },
+  {
+   "name": "文件与输出",
+   "commands": [],
+   "scope": "敏感文件 0600、错误脱敏、个人信息默认隐藏、原始证据留在仓库外"
+  },
+  {
+   "name": "工程维护",
+   "commands": [],
+   "scope": "离线测试、bundle 抽取、抓包证据关联、功能地图生成、变更与验证记录"
+  }
+ ],
+ "boundaries": [
+  "顶栏其他站点：乘风独立站、蒲公英、专业号、学习中心，以及本次页面看到的服务市场，仅登记入口，未纳入当前千帆站内实现。",
+  "聚光另属 ad.xiaohongshu.com，当前范围外。",
+  "代投与授权、影子登录、子账号授权、充值与支付、买家信息解密，按 ROADMAP 现有范围排除；范围变更另行记录。",
+  "运营策略、选品定价、预算决策、审批和调度由调用方负责。模块图中的写入规划不授权真实执行。"
+ ]
+}

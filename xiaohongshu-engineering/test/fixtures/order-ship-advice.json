@@ -1,0 +1,27 @@
+{
+  "_note": "The shapes of the three small answers the 发货 button reads before it sends (read only 2026-10-13): get_unshipped_aftersale/v1 (an order with no pending 未发货仅退款 application: after_sales is [] — a row's shape has never been seen), delivery/revamp/gray and delivery/tab/route. Values made up.",
+  "unshipped_empty": {
+    "success": true,
+    "msg": "成功",
+    "data": {
+      "after_sales": []
+    },
+    "code": 0
+  },
+  "gray": {
+    "code": 0,
+    "success": true,
+    "msg": "ok",
+    "data": {
+      "hit_gray": true
+    }
+  },
+  "route": {
+    "code": 0,
+    "success": true,
+    "msg": "ok",
+    "data": {
+      "default_tab": "ONLINE_ORDER"
+    }
+  }
+}

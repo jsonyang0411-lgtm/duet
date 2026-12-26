@@ -1,0 +1,833 @@
+{
+ "source": "GET /api/edith/bench/sidebar (regular_menus) and /api/edith/bench/topbar on /app-system/home, 2026-09-28",
+ "sidebar": [
+  {
+   "path": [
+    "首页"
+   ],
+   "code": "Ark_Home",
+   "link": "/app-system/home",
+   "frontend": "app-system"
+  },
+  {
+   "path": [
+    "商品",
+    "发布商品"
+   ],
+   "code": "Product_Release",
+   "link": "/app-item/good/create",
+   "frontend": "app-item"
+  },
+  {
+   "path": [
+    "商品",
+    "商品管理"
+   ],
+   "code": "Product_List",
+   "link": "/app-item/list/shelf",
+   "frontend": "app-item"
+  },
+  {
+   "path": [
+    "商品",
+    "商品机会"
+   ],
+   "code": "Opportunity_Center",
+   "link": "/app-item/opportunity/center",
+   "frontend": "app-item"
+  },
+  {
+   "path": [
+    "商品",
+    "评价管理"
+   ],
+   "code": "Product_CommentManage",
+   "link": "/app-item/comment/analysis",
+   "frontend": "app-item"
+  },
+  {
+   "path": [
+    "商品",
+    "商品素材"
+   ],
+   "code": "Material_Management",
+   "link": "/app-item/material/management",
+   "frontend": "app-item"
+  },
+  {
+   "path": [
+    "商品",
+    "商品工具"
+   ],
+   "code": "Product_Tools",
+   "link": "/ark/product/tools",
+   "frontend": "ark/product"
+  },
+  {
+   "path": [
+    "商品",
+    "库存管理"
+   ],
+   "code": "Product_Stock",
+   "link": "/app-item/stock",
+   "frontend": "app-item"
+  },
+  {
+   "path": [
+    "商品",
+    "出海领航"
+   ],
+   "code": "Red_Shop",
+   "link": "/app-item/redshop/list",
+   "frontend": "app-item"
+  },
+  {
+   "path": [
+    "内容",
+    "买点洞察"
+   ],
+   "code": "ProductDemandInsight",
+   "link": "/app-seller/product-demand-insight",
+   "frontend": "app-seller"
+  },
+  {
+   "path": [
+    "内容",
+    "搜索运营"
+   ],
+   "code": "Note_HotWord",
+   "link": "/app-note/hot-word",
+   "frontend": "app-note"
+  },
+  {
+   "path": [
+    "用户",
+    "用户资产"
+   ],
+   "code": "User_Data",
+   "link": "/app-promotion/user-assets",
+   "frontend": "app-promotion"
+  },
+  {
+   "path": [
+    "用户",
+    "购物粉丝团"
+   ],
+   "code": "ShoppingFanGroup",
+   "link": "/app-promotion/shopping-fan-group",
+   "frontend": "app-promotion"
+  },
+  {
+   "path": [
+    "用户",
+    "群聊经营",
+    "群聊管理"
+   ],
+   "code": "Chatgroup_Manage",
+   "link": "/app-chatgroup/manage",
+   "frontend": "app-chatgroup"
+  },
+  {
+   "path": [
+    "用户",
+    "群聊经营",
+    "群聊运营"
+   ],
+   "code": "Chatgroup_Operate",
+   "link": "/app-chatgroup/operate",
+   "frontend": "app-chatgroup"
+  },
+  {
+   "path": [
+    "用户",
+    "群聊经营",
+    "群用户管理"
+   ],
+   "code": "Chatgroup_Member",
+   "link": "/app-chatgroup/member",
+   "frontend": "app-chatgroup"
+  },
+  {
+   "path": [
+    "用户",
+    "用户运营",
+    "人群运营"
+   ],
+   "code": "Ecrm_SmartOperations",
+   "link": "/app-circle/crm-crowd-operation",
+   "frontend": "app-circle"
+  },
+  {
+   "path": [
+    "用户",
+    "用户运营",
+    "运营计划"
+   ],
+   "code": "Ecrm_OperationPlan",
+   "link": "/app-circle/operation-plan",
+   "frontend": "app-circle"
+  },
+  {
+   "path": [
+    "用户",
+    "用户运营",
+    "短信管理"
+   ],
+   "code": "Ecrm_ShortMessages",
+   "link": "/ark/ecrm/short_messages",
+   "frontend": "ark/ecrm"
+  },
+  {
+   "path": [
+    "用户",
+    "私信组件"
+   ],
+   "code": "Message_Setting",
+   "link": "/message/setting/menu",
+   "frontend": "message"
+  },
+  {
+   "path": [
+    "营销",
+    "营销活动",
+    "活动报名"
+   ],
+   "code": "Promotion_Activity",
+   "link": "/app-promotion/activity",
+   "frontend": "app-promotion"
+  },
+  {
+   "path": [
+    "营销",
+    "营销活动",
+    "活动报名管理"
+   ],
+   "code": "Promotion_Activity_Registered",
+   "link": "/app-promotion/activity-registered",
+   "frontend": "app-promotion"
+  },
+  {
+   "path": [
+    "营销",
+    "营销工具"
+   ],
+   "code": "Promotion_Tools",
+   "link": "/ark/promotion/portal",
+   "frontend": "ark/promotion"
+  },
+  {
+   "path": [
+    "营销",
+    "营销数据",
+    "营销工具"
+   ],
+   "code": "Promotion_Tools_data_analysis_index",
+   "link": "/app-promotion/promotion-tools/analysis-index",
+   "frontend": "app-promotion"
+  },
+  {
+   "path": [
+    "营销",
+    "营销数据",
+    "混资活动"
+   ],
+   "code": "Promotion_Marketing_Mixed_Coupon_Dashboard",
+   "link": "/app-promotion/mixed-coupon-dashboard?sourcePage=indexMenu",
+   "frontend": "app-promotion"
+  },
+  {
+   "path": [
+    "营销",
+    "优惠券中心"
+   ],
+   "code": "Promotion_Coupon",
+   "link": "/app-promotion/coupon/index",
+   "frontend": "app-promotion"
+  },
+  {
+   "path": [
+    "营销",
+    "优惠风险管理"
+   ],
+   "code": "Promotion_Pricing_Risk",
+   "link": "/app-promotion/pricing/risk",
+   "frontend": "app-promotion"
+  },
+  {
+   "path": [
+    "营销",
+    "价格优惠查询"
+   ],
+   "code": "Promotion_Marketing_Rules_Query_Tool",
+   "link": "/app-promotion/marketing-rules-query-tool",
+   "frontend": "app-promotion"
+  },
+  {
+   "path": [
+    "店铺",
+    "店铺装修"
+   ],
+   "code": "Store_Decoration",
+   "link": "/app-barley/store-decoration",
+   "frontend": "app-barley"
+  },
+  {
+   "path": [
+    "店铺",
+    "店铺体检"
+   ],
+   "code": "Shop_Irregular",
+   "link": "/app-violation/violation-manage/list?source=menu",
+   "frontend": "app-violation"
+  },
+  {
+   "path": [
+    "店铺",
+    "举报用户"
+   ],
+   "code": "ViolationReportCenter",
+   "link": "/app-violation/reporting-center",
+   "frontend": "app-violation"
+  },
+  {
+   "path": [
+    "店铺",
+    "发货负反馈"
+   ],
+   "code": "DeliveryFeedback",
+   "link": "/app-violation/deliver-goods-negative-feedback",
+   "frontend": "app-violation"
+  },
+  {
+   "path": [
+    "买手",
+    "商品合作"
+   ],
+   "code": "Goods_Distribution",
+   "link": "/app-distribution/create-promotion",
+   "frontend": "app-distribution"
+  },
+  {
+   "path": [
+    "买手",
+    "买手广场"
+   ],
+   "code": "Live_Broadcast_Kol",
+   "link": "/app-distribution/live-broadcast/kol",
+   "frontend": "app-distribution"
+  },
+  {
+   "path": [
+    "买手",
+    "合作管理"
+   ],
+   "code": "Cooperation_Manage",
+   "link": "/app-distribution/sample-manage",
+   "frontend": "app-distribution"
+  },
+  {
+   "path": [
+    "买手",
+    "买手数据"
+   ],
+   "code": "Buyer_Data_Board",
+   "link": "/app-distribution/dataView",
+   "frontend": "app-distribution"
+  },
+  {
+   "path": [
+    "推广",
+    "新建推广"
+   ],
+   "code": "Arkad_Create",
+   "link": "/app-ad/ad/r2/create",
+   "frontend": "app-ad"
+  },
+  {
+   "path": [
+    "推广",
+    "推广管理"
+   ],
+   "code": "Arkad_Manage",
+   "link": "/app-ad/ad/manage?type=increment",
+   "frontend": "app-ad"
+  },
+  {
+   "path": [
+    "推广",
+    "推广数据",
+    "整体概览"
+   ],
+   "code": "Arkad_Data_home",
+   "link": "/app-ad/ark-data-home",
+   "frontend": "app-ad"
+  },
+  {
+   "path": [
+    "推广",
+    "推广数据",
+    "简单投"
+   ],
+   "code": "Arkad_Data_Increment",
+   "link": "/app-ad/ad/increment-promotion-report",
+   "frontend": "app-ad"
+  },
+  {
+   "path": [
+    "推广",
+    "推广数据",
+    "标准投"
+   ],
+   "code": "Arkad_Data_Base",
+   "link": "/app-ad/ad/base-data",
+   "frontend": "app-ad"
+  },
+  {
+   "path": [
+    "推广",
+    "推广工具"
+   ],
+   "code": "Arkad_Tools",
+   "link": "/app-ad/ad/tools",
+   "frontend": "app-ad"
+  },
+  {
+   "path": [
+    "订单",
+    "订单管理"
+   ],
+   "code": "Order_Query",
+   "link": "/app-order/order/query",
+   "frontend": "app-order"
+  },
+  {
+   "path": [
+    "订单",
+    "发货管理"
+   ],
+   "code": "Order_Dispatching",
+   "link": "/app-order/partner/dispatching",
+   "frontend": "app-order"
+  },
+  {
+   "path": [
+    "订单",
+    "物流异常"
+   ],
+   "code": "Logistics_Abnormal",
+   "link": "/app-order/abnormal/order/logistics",
+   "frontend": "app-order"
+  },
+  {
+   "path": [
+    "订单",
+    "订单工具"
+   ],
+   "code": "Order_Report",
+   "link": "/app-order/report/list",
+   "frontend": "app-order"
+  },
+  {
+   "path": [
+    "订单",
+    "电子面单"
+   ],
+   "code": "Order_ElectronicSurface",
+   "link": "/app-order/waybill/apply",
+   "frontend": "app-order"
+  },
+  {
+   "path": [
+    "订单",
+    "发货异常"
+   ],
+   "code": "Order_Abnormal",
+   "link": "/app-order/abnormal/order/package",
+   "frontend": "app-order"
+  },
+  {
+   "path": [
+    "售后",
+    "售后工作台"
+   ],
+   "code": "AfterSale_List",
+   "link": "/app-order/aftersale/list",
+   "frontend": "app-order"
+  },
+  {
+   "path": [
+    "售后",
+    "投诉纠纷",
+    "我被投诉"
+   ],
+   "code": "My_Appeal",
+   "link": "/app-merchant/cs/appeal/list",
+   "frontend": "app-merchant"
+  },
+  {
+   "path": [
+    "售后",
+    "投诉纠纷",
+    "售后纠纷"
+   ],
+   "code": "After_Sale_Arbitration",
+   "link": "/app-merchant/cs/arbitration/list",
+   "frontend": "app-merchant"
+  },
+  {
+   "path": [
+    "资金",
+    "账户管理",
+    "货款资金"
+   ],
+   "code": "Account_ThirdSettle",
+   "link": "/app-merchant/third-settle",
+   "frontend": "app-merchant"
+  },
+  {
+   "path": [
+    "资金",
+    "账户管理",
+    "店铺保证金"
+   ],
+   "code": "Account_Deposit",
+   "link": "/app-finance/deposit",
+   "frontend": "app-finance"
+  },
+  {
+   "path": [
+    "资金",
+    "账单管理",
+    "结算账单"
+   ],
+   "code": "Account_Settlement",
+   "link": "/ark/finance/settle",
+   "frontend": "ark/finance"
+  },
+  {
+   "path": [
+    "资金",
+    "账单管理",
+    "结算账单"
+   ],
+   "code": "Bill_Settle",
+   "link": "/app-finance/bill/settle",
+   "frontend": "app-finance"
+  },
+  {
+   "path": [
+    "资金",
+    "账单管理",
+    "国补订单结算"
+   ],
+   "code": "Account_SubsidyOrderSettle",
+   "link": "/app-merchant/subsidy-settle",
+   "frontend": "app-merchant"
+  },
+  {
+   "path": [
+    "数据"
+   ],
+   "code": "DataCenter",
+   "link": "/app-datacenter/overview",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "总览"
+   ],
+   "code": "DataCenter_Overview",
+   "link": "/app-datacenter/overview",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "商品",
+    "商品总览"
+   ],
+   "code": "DataCenter_Goods",
+   "link": "/app-datacenter/good-data",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "商品",
+    "实时商品"
+   ],
+   "code": "DataCenter_Goods_Real_Time",
+   "link": "/app-datacenter/good-data/real-time",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "商品",
+    "流量分析"
+   ],
+   "code": "DataCenter_FlowOverview",
+   "link": "/app-datacenter/flow-overview",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "商品",
+    "类目分析"
+   ],
+   "code": "DataCenter_Goods_Analysis",
+   "link": "/app-datacenter/good-data/category-analysis",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "笔记",
+    "我的笔记"
+   ],
+   "code": "DataCenter_GoodsNote",
+   "link": "/app-datacenter/note-data/goods",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "笔记",
+    "买手笔记"
+   ],
+   "code": "DataCenter_NotCooperate",
+   "link": "/app-datacenter/note-cooperate",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "笔记",
+    "笔记蓝链"
+   ],
+   "code": "DataCenter_NoteBlueChain",
+   "link": "/app-datacenter/note-blue-chain",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "直播",
+    "直播场次"
+   ],
+   "code": "DataCenter_LiveList",
+   "link": "/app-datacenter/live-list",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "直播",
+    "直播分析"
+   ],
+   "code": "DataCenter_LiveOverview",
+   "link": "/app-datacenter/live-overview-v2",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "直播",
+    "主播分析"
+   ],
+   "code": "DataCenter_AnchorAnalysis",
+   "link": "/app-datacenter/anchor-analysis",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "交易",
+    "成交分析"
+   ],
+   "code": "DataCenter_Business",
+   "link": "/app-datacenter/business-overview",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "交易",
+    "账号分析"
+   ],
+   "code": "DataCenter_Account",
+   "link": "/app-datacenter/business-account",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "交易",
+    "买手分析"
+   ],
+   "code": "DataCenter_BuyerAnalysis",
+   "link": "/app-datacenter/business-cps",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "交易",
+    "退款分析"
+   ],
+   "code": "DataCenter_Refund",
+   "link": "/app-datacenter/business-refund",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "交易",
+    "订单明细"
+   ],
+   "code": "DataCenter_Order",
+   "link": "/app-datacenter/business-order",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "搜索",
+    "搜索总览"
+   ],
+   "code": "DataCenter_Search",
+   "link": "/app-datacenter/search-overview",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "搜索",
+    "引流搜索词"
+   ],
+   "code": "DataCenter_Search_Words",
+   "link": "/app-datacenter/search-overview/words",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "市集"
+   ],
+   "code": "DataCenter_Fair",
+   "link": "/app-datacenter/fair",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "店铺",
+    "店铺主页"
+   ],
+   "code": "DataCenter_personalHome",
+   "link": "/app-datacenter/homepage",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "店铺",
+    "群聊数据"
+   ],
+   "code": "DataCenter_Group_Chat",
+   "link": "/app-datacenter/group-chat",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "服务",
+    "评价数据"
+   ],
+   "code": "DataCenter_CommentOverview",
+   "link": "/app-datacenter/comment-overview",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "服务",
+    "售后数据"
+   ],
+   "code": "DataCenter_AfterSale",
+   "link": "/app-datacenter/after-sale",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "服务",
+    "物流数据"
+   ],
+   "code": "DataCenter_Logistics",
+   "link": "/app-datacenter/logistics-data",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "服务",
+    "客服数据"
+   ],
+   "code": "DataCenter_Customer",
+   "link": "/app-datacenter/customer-data",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "市场"
+   ],
+   "code": "DataCenter_Market",
+   "link": "/app-datacenter/market/live-rank",
+   "frontend": "app-datacenter"
+  },
+  {
+   "path": [
+    "数据中心",
+    "营销"
+   ],
+   "code": "Promotion_Tools_data_analysis",
+   "link": "/app-promotion/promotion-tools/analysis",
+   "frontend": "app-promotion"
+  },
+  {
+   "path": [
+    "数据中心",
+    "帮助"
+   ],
+   "code": "DataCenter_Download",
+   "link": "/app-datacenter/download-center",
+   "frontend": "app-datacenter"
+  }
+ ],
+ "topbar": [
+  {
+   "name": "数据",
+   "link": "http://ark.xiaohongshu.com/app-datacenter/overview"
+  },
+  {
+   "name": "买手合作",
+   "link": "https://pgy.xiaohongshu.com/microapp/distribution/home"
+  },
+  {
+   "name": "乘风推广",
+   "link": "https://chengfeng.xiaohongshu.com/cf/home"
+  },
+  {
+   "name": "专业号",
+   "link": "https://pro.xiaohongshu.com/enterprise/active-center/lucky-draw/manage"
+  },
+  {
+   "name": "学习中心",
+   "link": "https://school.xiaohongshu.com/newhome"
+  }
+ ]
+}

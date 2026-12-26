@@ -1,0 +1,24 @@
+node_modules/
+.DS_Store
+*.log
+# Captures carry account ids, tokens and business numbers: they live in ~/Desktop/xiaohongshu-engineering-evidence/
+evidence/
+captures/
+*.capture.json
+# HTTP session exports: cookie + access token, never commit
+session.json
+*.session.json
+*-session.json
+
+# Local environment and secrets: never commit
+.env
+.env.*
+*.pem
+*.key
+# Editor and OS files
+.vscode/
+.idea/
+Thumbs.db
+# Scratch output of local runs (--out files with account data belong outside the repository)
+*.out.json
+tmp/
